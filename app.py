@@ -14,7 +14,13 @@ import html
 import zipfile
 from datetime import datetime
 
-from engine import SUPPORTED_BACKBONES, build_retina_model
+from engine import (
+    SUPPORTED_BACKBONES,
+    COLORMAP_OPTIONS,
+    GradCAMPlusPlus,
+    build_retina_model,
+    generate_cam_overlay,
+)
 
 # Optional Google GenAI SDK
 try:
@@ -328,100 +334,7 @@ def fast_ben_graham(img_bgr, target_size=256):
     enhanced = cv2.addWeighted(img_bgr, 4, blurred, -4, 128)
     return enhanced
 
-# ----------------- GRAD-CAM++ (EXPLAINABLE AI) -----------------
-class GradCAMPlusPlus:
-    """Grad-CAM++ implementation for second- and third-order gradient-weighted visual explanations.
-    Reference: Chattopadhyay et al., 'Grad-CAM++: Generalized Gradient-based Visual Explanations' (2018).
-    Captures multiple scattered lesions (microaneurysms, blot hemorrhages) with higher fidelity than standard Grad-CAM."""
-
-    def __init__(self, model, target_layer):
-        self.model = model
-        self.gradients = None
-        self.activations = None
-        target_layer.register_forward_hook(self._save_activation)
-
-    def _save_activation(self, module, inputs, output):
-        self.activations = output
-        if output.requires_grad:
-            output.register_hook(self._save_gradient)
-
-    def _save_gradient(self, grad):
-        self.gradients = grad
-
-    def generate(self, input_tensor, target_class=None):
-        self.model.eval()
-        self.gradients = None
-        self.activations = None
-
-        with torch.enable_grad():
-            output = self.model(input_tensor)
-            if target_class is None:
-                target_class = int(torch.argmax(output, dim=1).item())
-            self.model.zero_grad()
-            output[0, target_class].backward()
-
-        grads = self.gradients.detach()
-        acts = self.activations.detach()
-
-        # Second and third order partial derivatives
-        grads_power_2 = grads ** 2
-        grads_power_3 = grads_power_2 * grads
-
-        sum_acts_grads_3 = torch.sum(acts * grads_power_3, dim=(2, 3), keepdim=True)
-        eps = 1e-7
-        denom = 2.0 * grads_power_2 + sum_acts_grads_3
-        denom = torch.where(denom != 0.0, denom, torch.ones_like(denom) * eps)
-
-        aij = grads_power_2 / denom
-        aij = torch.where(grads != 0.0, aij, torch.zeros_like(aij))
-
-        # Pixel-wise positive gradient weighting
-        weights = torch.maximum(grads, torch.zeros_like(grads)) * aij
-        weights = torch.sum(weights, dim=(2, 3), keepdim=True)
-
-        cam = torch.sum(weights * acts, dim=1, keepdim=True)
-        cam = torch.maximum(cam, torch.zeros_like(cam))
-
-        cam_np = cam[0, 0].cpu().numpy().astype(np.float32)
-        cam_np = cv2.resize(cam_np, (256, 256))
-        cam_min, cam_max = np.min(cam_np), np.max(cam_np)
-        if cam_max > cam_min:
-            cam_np = (cam_np - cam_min) / (cam_max - cam_min + 1e-8)
-        else:
-            cam_np = np.zeros_like(cam_np)
-
-        logits = output.detach().cpu()
-        self.gradients = None
-        self.activations = None
-        return cam_np, target_class, logits
-
-
-# ----------------- CLINICAL COLORMAPS & OVERLAY GENERATOR -----------------
-COLORMAP_OPTIONS = {
-    "JET (Classic Ophthalmology)": cv2.COLORMAP_JET,
-    "Inferno (High Contrast / Microaneurysms)": cv2.COLORMAP_INFERNO,
-    "Turbo (Perceptually Uniform)": cv2.COLORMAP_TURBO,
-    "Viridis (Accessible / Colorblind-Friendly)": cv2.COLORMAP_VIRIDIS
-}
-
-def generate_cam_overlay(base_rgb, heatmap, colormap_name="JET (Classic Ophthalmology)", alpha=0.45, show_contours=False):
-    """Renders customized clinical overlay with selectable colormap, alpha opacity,
-    and optional high-attention lesion boundary contouring."""
-    cmap_code = COLORMAP_OPTIONS.get(colormap_name, cv2.COLORMAP_JET)
-    heatmap_u8 = np.uint8(255 * np.clip(heatmap, 0.0, 1.0))
-    heatmap_colored = cv2.applyColorMap(heatmap_u8, cmap_code)
-    heatmap_colored = cv2.cvtColor(heatmap_colored, cv2.COLOR_BGR2RGB)
-
-    alpha_val = float(np.clip(alpha, 0.05, 0.95))
-    overlay = cv2.addWeighted(base_rgb, 1.0 - alpha_val, heatmap_colored, alpha_val, 0)
-
-    if show_contours:
-        # High-confidence activation threshold (> 60% peak intensity)
-        thresh = np.uint8((heatmap > 0.60) * 255)
-        contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        cv2.drawContours(overlay, contours, -1, (255, 255, 255), 1)
-
-    return overlay
+# GradCAMPlusPlus, COLORMAP_OPTIONS, and generate_cam_overlay are imported from engine.py.
 
 # ----------------- CLINICALLY SIGNIFICANT MACULAR EDEMA (CSME) DETECTOR -----------------
 def detect_macular_edema_risk(img_bgr, heatmap=None, dr_stage=0):
@@ -1521,6 +1434,330 @@ def render_clinician_signoff_section(initial_notes, key_prefix="single"):
     return clinician_info, edited_notes
 
 
+# ----------------- INTERACTIVE WORKSTATION FRAGMENTS -----------------
+def _apply_roi_zoom(rgb_img, heatmap=None, zoom_mode="Full Fundus"):
+    """Crops 2x zoomed region around macula or peak Grad-CAM++ attention without altering model outputs."""
+    if zoom_mode == "Full Fundus" or rgb_img is None or rgb_img.size == 0:
+        return rgb_img
+    h, w = rgb_img.shape[:2]
+    crop_h, crop_w = max(32, h // 2), max(32, w // 2)
+
+    if zoom_mode == "Lesion Spotlight" and heatmap is not None and heatmap.size > 0:
+        hm_h, hm_w = heatmap.shape[:2]
+        peak_y, peak_x = np.unravel_index(np.argmax(heatmap), (hm_h, hm_w))
+        cy = int(peak_y * (h / max(hm_h, 1)))
+        cx = int(peak_x * (w / max(hm_w, 1)))
+    else:
+        cy, cx = h // 2, w // 2
+
+    y1 = max(0, min(cy - crop_h // 2, h - crop_h))
+    x1 = max(0, min(cx - crop_w // 2, w - crop_w))
+    cropped = rgb_img[y1:y1 + crop_h, x1:x1 + crop_w]
+    return cv2.resize(cropped, (w, h), interpolation=cv2.INTER_CUBIC)
+
+
+def _heatmap_controls_popover(key_prefix):
+    """Renders compact popover controls for Grad-CAM++ colormap, opacity, and lesion contours."""
+    with st.popover("Heatmap controls", icon=":material/tune:"):
+        selected_cmap = st.selectbox(
+            "Colormap",
+            list(COLORMAP_OPTIONS.keys()),
+            index=0,
+            key=f"{key_prefix}_cmap"
+        )
+        cam_alpha = st.slider("Overlay opacity (α)", 0.10, 0.90, 0.45, 0.05, key=f"{key_prefix}_alpha")
+        show_contours = st.toggle("Outline high-attention lesions", value=False, key=f"{key_prefix}_contours")
+        contour_thresh = 0.60
+        if show_contours:
+            contour_thresh = st.slider(
+                "Lesion contour sensitivity",
+                0.35, 0.85, 0.60, 0.05,
+                key=f"{key_prefix}_contour_thresh",
+                help="Lower values outline broader vascular regions; higher values isolate peak hotspots."
+            )
+    return selected_cmap, cam_alpha, show_contours, contour_thresh
+
+
+@st.fragment
+def render_single_scan_explorer(img_rgb, proc_rgb, heatmap, csme_res, pred_class, current_target_size):
+    """Isolated fragment for zero-rerun interactive scan, colormap, zoom, and clinician agreement controls."""
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        view_mode = st.segmented_control(
+            "Display mode",
+            ["Original Fundus", "Grad-CAM++ Lesions", "Ben Graham Contrast", "ETDRS Macular ROI"],
+            default="Grad-CAM++ Lesions",
+            required=True,
+            key="single_view_mode"
+        )
+        zoom_mode = st.segmented_control(
+            "Region focus",
+            ["Full Fundus", "Macular Zoom (2x)", "Lesion Spotlight"],
+            default="Full Fundus",
+            required=True,
+            key="single_zoom_mode"
+        )
+        selected_cmap, cam_alpha, show_contours, contour_thresh = _heatmap_controls_popover("single")
+
+    overlay = generate_cam_overlay(
+        base_rgb=proc_rgb,
+        heatmap=heatmap,
+        colormap_name=selected_cmap,
+        alpha=cam_alpha,
+        show_contours=show_contours,
+        contour_thresh=contour_thresh
+    )
+    st.session_state["single_latest_overlay"] = overlay
+
+    orig_display = _apply_roi_zoom(img_rgb, heatmap=heatmap, zoom_mode=zoom_mode)
+    if view_mode == "Original Fundus":
+        right_img = orig_display
+        right_caption = f"Original Fundus ({zoom_mode})"
+    elif view_mode == "Grad-CAM++ Lesions":
+        right_img = _apply_roi_zoom(overlay, heatmap=heatmap, zoom_mode=zoom_mode)
+        right_caption = f"Grad-CAM++ ({selected_cmap.split()[0]} | α={cam_alpha:.2f} | {zoom_mode})"
+    elif view_mode == "Ben Graham Contrast":
+        right_img = _apply_roi_zoom(proc_rgb, heatmap=heatmap, zoom_mode=zoom_mode)
+        right_caption = f"Ben Graham Contrast ({current_target_size}×{current_target_size} | {zoom_mode})"
+    else:
+        right_img = _apply_roi_zoom(csme_res["annotated_rgb"], heatmap=heatmap, zoom_mode=zoom_mode)
+        right_caption = f"ETDRS Macular Field ({csme_res['status']} | {zoom_mode})"
+
+    v_col1, v_col2 = st.columns(2)
+    with v_col1:
+        st.image(
+            orig_display,
+            caption=f"Original Retinal Scan ({img_rgb.shape[1]}×{img_rgb.shape[0]} px | {zoom_mode})",
+            width="stretch",
+            alt="Original retinal fundus photograph"
+        )
+    with v_col2:
+        st.image(
+            right_img,
+            caption=right_caption,
+            width="stretch",
+            alt=f"{view_mode} visualization"
+        )
+
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption("Clinician agreement check (does the AI stage & Grad-CAM++ localization match clinical impression?):")
+        agreement = st.feedback("thumbs", key="single_ai_agreement")
+        if agreement == 1:
+            st.badge("Confirmed by reviewer", icon=":material/check_circle:", color="green")
+        elif agreement == 0:
+            st.badge("Flagged for senior review", icon=":material/flag:", color="orange")
+
+
+@st.fragment
+def render_confidence_simulator(pred_class, confidence, calibrated_probs):
+    """Interactive fragment to test confidence alert thresholds and compare ICDR stage protocols."""
+    with st.container(border=True):
+        st.markdown("#### :material/sliders: Interactive Triage & Protocol Simulator")
+        sim_col1, sim_col2 = st.columns([1.2, 1.8])
+        with sim_col1:
+            alert_thresh = st.slider(
+                "Manual-review confidence threshold (%)",
+                min_value=40,
+                max_value=95,
+                value=int(LOW_CONFIDENCE_THRESHOLD),
+                step=5,
+                key="sim_conf_thresh"
+            )
+            if confidence < alert_thresh:
+                st.warning(
+                    f"Calibrated confidence ({confidence:.1f}%) is below {alert_thresh}% — manual ophthalmologist review triggered.",
+                    title="Manual Review Alert"
+                )
+            else:
+                st.success(
+                    f"Calibrated confidence ({confidence:.1f}%) clears the {alert_thresh}% automated screening threshold.",
+                    title="Confidence Cleared"
+                )
+        with sim_col2:
+            stage_labels = ["Stage 0", "Stage 1", "Stage 2", "Stage 3", "Stage 4"]
+            chosen_stage = st.pills(
+                "Explore ICDR stage clinical protocol",
+                stage_labels,
+                default=stage_labels[int(pred_class)],
+                key="sim_stage_pills"
+            )
+            inspect_idx = stage_labels.index(chosen_stage) if chosen_stage in stage_labels else int(pred_class)
+            p_info = CLINICAL_PROTOCOLS[inspect_idx]
+            prob_pct = float(calibrated_probs[inspect_idx] * 100)
+            tag = "AI Predicted" if inspect_idx == int(pred_class) else "What-If Comparison"
+            st.info(
+                f"**{DIAGNOSIS_INFO[inspect_idx]['name']}** ({tag} • Model Prob: {prob_pct:.1f}%)\n\n"
+                f"- **Urgency:** {p_info['urgency']} ({p_info['timeline']})\n"
+                f"- **Referral:** {p_info['referral_level']}\n"
+                f"- **Workup:** {p_info['workup']}"
+            )
+
+
+@st.fragment
+def render_bilateral_scan_explorer(
+    img_rgb_od, proc_rgb_od, heatmap_od, csme_od, pred_class_od, conf_od,
+    img_rgb_os, proc_rgb_os, heatmap_os, csme_os, pred_class_os, conf_os,
+    current_target_size
+):
+    """Isolated fragment for synchronized bilateral (OD vs OS) interactive image inspection."""
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        bi_view_mode = st.segmented_control(
+            "Dual-eye view",
+            ["Raw Fundus Scans", "Grad-CAM++ Lesions", "Ben Graham Contrast", "ETDRS Macular Field"],
+            default="Grad-CAM++ Lesions",
+            required=True,
+            key="bi_view_mode"
+        )
+        bi_zoom = st.segmented_control(
+            "Region focus",
+            ["Full Fundus", "Macular Zoom (2x)", "Lesion Spotlight"],
+            default="Full Fundus",
+            required=True,
+            key="bi_zoom_mode"
+        )
+        selected_cmap, cam_alpha, show_contours, contour_thresh = _heatmap_controls_popover("bilateral")
+
+    overlay_od = generate_cam_overlay(
+        proc_rgb_od, heatmap_od, colormap_name=selected_cmap, alpha=cam_alpha,
+        show_contours=show_contours, contour_thresh=contour_thresh
+    )
+    overlay_os = generate_cam_overlay(
+        proc_rgb_os, heatmap_os, colormap_name=selected_cmap, alpha=cam_alpha,
+        show_contours=show_contours, contour_thresh=contour_thresh
+    )
+    st.session_state["bilateral_latest_overlay_od"] = overlay_od
+    st.session_state["bilateral_latest_overlay_os"] = overlay_os
+    short_cmap = selected_cmap.split()[0]
+
+    v_od, v_os = st.columns(2)
+    with v_od:
+        st.markdown(f"#### 👁️ Right Eye (OD): {DIAGNOSIS_INFO[pred_class_od]['name']} ({conf_od:.1f}%)")
+        if bi_view_mode == "Raw Fundus Scans":
+            od_img = _apply_roi_zoom(img_rgb_od, heatmap_od, bi_zoom)
+            od_cap = f"OD Original Fundus ({img_rgb_od.shape[1]}×{img_rgb_od.shape[0]} px | {bi_zoom})"
+        elif bi_view_mode == "Grad-CAM++ Lesions":
+            od_img = _apply_roi_zoom(overlay_od, heatmap_od, bi_zoom)
+            od_cap = f"OD Grad-CAM++ ({short_cmap} | α={cam_alpha:.2f} | {bi_zoom})"
+        elif bi_view_mode == "Ben Graham Contrast":
+            od_img = _apply_roi_zoom(proc_rgb_od, heatmap_od, bi_zoom)
+            od_cap = f"OD Ben Graham ({current_target_size}×{current_target_size} | {bi_zoom})"
+        else:
+            od_img = _apply_roi_zoom(csme_od["annotated_rgb"], heatmap_od, bi_zoom)
+            od_cap = f"OD Macula: {csme_od['status']} ({csme_od['score']:.1f}/100 | {bi_zoom})"
+        st.image(od_img, caption=od_cap, width="stretch", alt="Right eye retinal scan visualization")
+
+    with v_os:
+        st.markdown(f"#### 👁️ Left Eye (OS): {DIAGNOSIS_INFO[pred_class_os]['name']} ({conf_os:.1f}%)")
+        if bi_view_mode == "Raw Fundus Scans":
+            os_img = _apply_roi_zoom(img_rgb_os, heatmap_os, bi_zoom)
+            os_cap = f"OS Original Fundus ({img_rgb_os.shape[1]}×{img_rgb_os.shape[0]} px | {bi_zoom})"
+        elif bi_view_mode == "Grad-CAM++ Lesions":
+            os_img = _apply_roi_zoom(overlay_os, heatmap_os, bi_zoom)
+            os_cap = f"OS Grad-CAM++ ({short_cmap} | α={cam_alpha:.2f} | {bi_zoom})"
+        elif bi_view_mode == "Ben Graham Contrast":
+            os_img = _apply_roi_zoom(proc_rgb_os, heatmap_os, bi_zoom)
+            os_cap = f"OS Ben Graham ({current_target_size}×{current_target_size} | {bi_zoom})"
+        else:
+            os_img = _apply_roi_zoom(csme_os["annotated_rgb"], heatmap_os, bi_zoom)
+            os_cap = f"OS Macula: {csme_os['status']} ({csme_os['score']:.1f}/100 | {bi_zoom})"
+        st.image(os_img, caption=os_cap, width="stretch", alt="Left eye retinal scan visualization")
+
+
+@st.fragment
+def render_camp_batch_explorer(results):
+    """Interactive camp manifest table with live search, pill filters, and click-to-inspect patient preview."""
+    total_n = len(results)
+    with st.container(horizontal=True, vertical_alignment="bottom"):
+        triage_filter = st.pills(
+            "Quick triage filter",
+            ["All Patients", "Referable DR", "Urgent (Stage 3–4)", "CSME Alert", "Quality Rejected"],
+            default="All Patients",
+            key="camp_triage_pills"
+        )
+        search_q = st.text_input(
+            "Search scan ID or diagnosis",
+            type="search",
+            live="300ms",
+            placeholder="Type Scan ID, stage, or filename…",
+            key="camp_search_input"
+        )
+
+    if triage_filter == "Referable DR":
+        filtered = [r for r in results if "Yes" in str(r.get("Referable_DR", ""))]
+    elif triage_filter == "Urgent (Stage 3–4)":
+        filtered = [r for r in results if r.get("DR_Stage_Index") in [3, 4]]
+    elif triage_filter == "CSME Alert":
+        filtered = [r for r in results if any(w in str(r.get("CSME_Risk", "")) for w in ["Moderate", "High"])]
+    elif triage_filter == "Quality Rejected":
+        filtered = [r for r in results if r.get("Quality_Status") == "Rejected"]
+    else:
+        filtered = list(results)
+
+    if search_q and search_q.strip():
+        q_low = search_q.strip().lower()
+        filtered = [
+            r for r in filtered
+            if q_low in str(r.get("Scan_ID", "")).lower()
+            or q_low in str(r.get("DR_Stage", "")).lower()
+            or q_low in str(r.get("CSME_Risk", "")).lower()
+        ]
+
+    clean_display_data = [{k: v for k, v in r.items() if not k.startswith('_')} for r in filtered]
+    df_display = pd.DataFrame(clean_display_data)
+    st.caption(f"Showing {len(filtered)} of {total_n} cases. Click any row below to inspect its fundus scan, Grad-CAM++, and macular zones.")
+
+    selection = st.dataframe(
+        df_display,
+        width="stretch",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="camp_manifest_table",
+        alt="Screening camp triage manifest table"
+    )
+
+    selected_rows = selection.selection.rows if selection and hasattr(selection, "selection") else []
+    if selected_rows and filtered:
+        sel_idx = selected_rows[0]
+        if 0 <= sel_idx < len(filtered):
+            item = filtered[sel_idx]
+            with st.container(border=True):
+                st.markdown(f"#### :material/visibility: Selected Case `{item.get('Scan_ID')}` — {item.get('DR_Stage')} | {item.get('CSME_Risk')}")
+                if item.get("Quality_Status") == "Passed" and item.get("_img_rgb") is not None:
+                    g_col1, g_col2, g_col3 = st.columns(3)
+                    with g_col1:
+                        st.image(item["_img_rgb"], caption="1. Original Scan", width="stretch", alt="Original scan")
+                    with g_col2:
+                        if item.get("_overlay_rgb") is not None:
+                            st.image(item["_overlay_rgb"], caption=f"2. Grad-CAM++ ({item['DR_Stage']})", width="stretch", alt="Grad-CAM++ heatmap overlay")
+                    with g_col3:
+                        if item.get("_csme_rgb") is not None:
+                            st.image(item["_csme_rgb"], caption=f"3. Macular Zones & CSME ({item['CSME_Risk']})", width="stretch", alt="ETDRS macular overlay")
+                else:
+                    st.warning(f"Scan failed automated quality check: {item.get('Quality_Notes', 'Quality Check Failed')}. Re-acquisition required.")
+                    if item.get("_img_rgb") is not None:
+                        st.image(item["_img_rgb"], caption="Rejected Scan (Failed Quality Check)", width=350, alt="Rejected retinal scan")
+
+    with st.expander(f"👁️ View All Filtered Scans & XAI Overlays ({len(filtered)} Cases)", expanded=False):
+        st.write("Browse original retinal scans, Grad-CAM++ lesion heatmaps, and macular edema (CSME) threat zones.")
+        for item in filtered:
+            st.markdown(f"#### 📄 `{item.get('Scan_ID')}` — {item.get('DR_Stage')} | {item.get('CSME_Risk')}")
+            if item.get("Quality_Status") == "Passed" and item.get("_img_rgb") is not None:
+                g_col1, g_col2, g_col3 = st.columns(3)
+                with g_col1:
+                    st.image(item["_img_rgb"], caption="1. Original Scan", width="stretch", alt="Original scan")
+                with g_col2:
+                    if item.get("_overlay_rgb") is not None:
+                        st.image(item["_overlay_rgb"], caption=f"2. Grad-CAM++ ({item['DR_Stage']})", width="stretch", alt="Grad-CAM++ overlay")
+                with g_col3:
+                    if item.get("_csme_rgb") is not None:
+                        st.image(item["_csme_rgb"], caption=f"3. Macular Zones & CSME ({item['CSME_Risk']})", width="stretch", alt="CSME overlay")
+            else:
+                st.warning(f"Scan failed automated quality check: {item.get('Quality_Notes', 'Quality Check Failed')}. Re-acquisition required.")
+                if item.get("_img_rgb") is not None:
+                    st.image(item["_img_rgb"], caption="Rejected Scan (Failed Quality Check)", width=350, alt="Rejected scan")
+            st.markdown("---")
+
+
 # ----------------- SIDEBAR -----------------
 st.sidebar.header("👁️ Screening Protocol & Input")
 screening_mode = st.sidebar.radio(
@@ -1881,7 +2118,7 @@ if screening_mode == "Clinical Bilateral Screening (OD & OS)":
             ],
             key="hub_preset_select"
         )
-        if hub_up_od is None and hub_up_os is None:
+        if hub_up_od is None and hub_up_os is None and not od_source_label.startswith("Uploaded") and not os_source_label.startswith("Uploaded"):
             if main_bi_preset == "Preset 1: Bilateral Moderate DR (OD Stage 2, OS Stage 2)":
                 img_bgr_od, _ = get_sample_image(2, case_idx=0)
                 img_bgr_os, _ = get_sample_image(2, case_idx=1)
@@ -1936,12 +2173,39 @@ elif screening_mode == "Single Fundus Scan":
         with p_c2:
             hub_case_sel = st.selectbox("Patient Case:", [f"Case {i+1}" for i in range(5)], index=0, key="hub_case_select")
         case_i = int(hub_case_sel.split()[-1]) - 1
-        if hub_up_sin is None:
+        if hub_up_sin is None and not active_source_label.startswith("Uploaded"):
             img_bgr, _ = get_sample_image(stage_n, case_idx=case_i)
             active_source_label = f"Database: {hub_stage_sel} — {hub_case_sel}"
 
 else: # Screening camp
-    st.caption("Screening camp batch ingestion can be loaded from 15 verified sample cases or uploaded in bulk via the sidebar.")
+    tab_camp_sample, tab_camp_upload = st.tabs([
+        "📚 Clinical Camp Sample Batch (15 Cases)",
+        "📤 Upload Bulk Scans (Multi-Image Dropzone)"
+    ])
+    with tab_camp_upload:
+        hub_up_batch = st.file_uploader(
+            "📸 Upload Batch Retinal Scans (.png, .jpg, .jpeg)",
+            type=["png", "jpg", "jpeg"],
+            accept_multiple_files=True,
+            key="main_tab_up_batch"
+        )
+        if hub_up_batch:
+            batch_scans_data = []
+            for up in hub_up_batch:
+                f_bytes = np.asarray(bytearray(up.read()), dtype=np.uint8)
+                im = cv2.imdecode(f_bytes, cv2.IMREAD_COLOR)
+                if im is not None:
+                    batch_scans_data.append((up.name, im))
+            st.success(f"Loaded {len(batch_scans_data)} scan(s) from main upload dropzone.")
+    with tab_camp_sample:
+        st.caption("Automatically loads 15 verified sample scans (3 per ICDR Stage 0–4) when no bulk upload is active.")
+        if not batch_scans_data and os.path.exists("sample_images"):
+            for stg in range(5):
+                for cs in range(3):
+                    img, path = get_sample_image(stg, cs)
+                    if img is not None:
+                        fname = os.path.basename(path)
+                        batch_scans_data.append((f"PT-{stg*3 + cs + 1:03d}_{fname}", img))
 
 # Main screen clinical and AI settings expander
 with st.expander("⚙️ Patient Demographics & AI Model Configuration", expanded=False):
@@ -1964,6 +2228,12 @@ with st.expander("⚙️ Patient Demographics & AI Model Configuration", expande
             index=list(BACKBONE_DISPLAY_MAP.keys()).index(backbone_choice) if backbone_choice in BACKBONE_DISPLAY_MAP else 0,
             key="hub_bb_select"
         )
+        if hub_bb != backbone_choice:
+            chosen_backbone_key = BACKBONE_DISPLAY_MAP.get(hub_bb, "efficientnet_b0")
+            use_multi_scale = ("Multi-Scale" in hub_bb)
+            model, grad_cam, temperature, temp_from_file, device, active_backbone_name = load_system(backbone=chosen_backbone_key)
+            b_meta = SUPPORTED_BACKBONES.get(active_backbone_name, SUPPORTED_BACKBONES["efficientnet_b0"])
+            current_target_size = b_meta.get("default_resolution", 256)
         use_tta = st.checkbox("High-Precision TTA (4-Fold Invariance)", value=use_tta, key="hub_tta_check")
         blur_threshold = st.slider("Blur Sensitivity Threshold", 1.0, 30.0, float(blur_threshold), 1.0, key="hub_blur_slider")
 
@@ -2003,45 +2273,14 @@ if screening_mode == "Single Fundus Scan":
 
             # ----------------- TAB 1: CLINICAL DIAGNOSIS & RETINAL SCANS -----------------
             with tab_diag:
-                ctrl_col1, ctrl_col2 = st.columns([2.5, 1.5])
-                with ctrl_col1:
-                    view_mode = st.radio(
-                        "Display Mode:",
-                        ["📸 Original Fundus", "🔥 Grad-CAM++ Lesions", "🔬 Ben Graham Contrast", "🎯 ETDRS Macular ROI"],
-                        horizontal=True,
-                        key="single_view_mode"
-                    )
-                with ctrl_col2:
-                    with st.expander("⚙️ Heatmap Display Settings", expanded=False):
-                        selected_cmap = st.selectbox(
-                            "Colormap:",
-                            list(COLORMAP_OPTIONS.keys()),
-                            index=0,
-                            key="single_cmap"
-                        )
-                        cam_alpha = st.slider("Opacity (α):", 0.10, 0.90, 0.45, 0.05, key="single_alpha")
-                        show_contours = st.checkbox("Outline Lesions", value=False, key="single_contours")
-
-                overlay = generate_cam_overlay(
-                    base_rgb=proc_rgb,
+                render_single_scan_explorer(
+                    img_rgb=img_rgb,
+                    proc_rgb=proc_rgb,
                     heatmap=heatmap,
-                    colormap_name=selected_cmap,
-                    alpha=cam_alpha,
-                    show_contours=show_contours
+                    csme_res=csme_res,
+                    pred_class=pred_class,
+                    current_target_size=current_target_size
                 )
-
-                v_col1, v_col2 = st.columns(2)
-                with v_col1:
-                    st.image(img_rgb, caption=f"Original Retinal Scan ({img_rgb.shape[1]}×{img_rgb.shape[0]} px)", use_container_width=True)
-                with v_col2:
-                    if view_mode == "📸 Original Fundus":
-                        st.image(img_rgb, caption="Original Fundus Photograph", use_container_width=True)
-                    elif view_mode == "🔥 Grad-CAM++ Lesions":
-                        st.image(overlay, caption=f"Grad-CAM++ Lesion Localization ({selected_cmap.split()[0]} | α={cam_alpha:.2f})", use_container_width=True)
-                    elif view_mode == "🔬 Ben Graham Contrast":
-                        st.image(proc_rgb, caption=f"Ben Graham Contrast Enhanced ({current_target_size}×{current_target_size})", use_container_width=True)
-                    else:
-                        st.image(csme_res["annotated_rgb"], caption=f"ETDRS Macular Field ({csme_res['status']})", use_container_width=True)
 
                 proto = CLINICAL_PROTOCOLS[pred_class]
                 u_col1, u_col2 = st.columns([1.5, 1])
@@ -2093,6 +2332,10 @@ if screening_mode == "Single Fundus Scan":
                     st.bar_chart(chart_df)
 
                     st.markdown("#### 🎯 ETDRS Macular Risk Telemetry")
+                    csme_key = csme_res.get("key", "Low")
+                    bg_hex = "#450a0a" if csme_key == "High" else "#451a03" if csme_key == "Moderate" else "#064e3b"
+                    border_hex = "#ef4444" if csme_key == "High" else "#f59e0b" if csme_key == "Moderate" else "#10b981"
+                    text_hex = "#fca5a5" if csme_key == "High" else "#fcd34d" if csme_key == "Moderate" else "#6ee7b7"
                     st.markdown(
                         f"""<div style="background-color: {bg_hex}; border: 1.5px solid {border_hex}; border-radius: 8px; padding: 12px 16px; margin-top: 6px;">
 <div style="font-size: 14px; font-weight: 700; color: #ffffff;">🎯 CSME Status: {csme_res['status']} (Score: {csme_res['score']:.1f}/100)</div>
@@ -2105,6 +2348,7 @@ if screening_mode == "Single Fundus Scan":
 </div>""",
                         unsafe_allow_html=True
                     )
+                render_confidence_simulator(pred_class, confidence, calibrated_probs)
 
             # ----------------- TAB 3: MEDICAL REPORT & EHR SIGN-OFF -----------------
             with tab_report:
@@ -2138,12 +2382,16 @@ if screening_mode == "Single Fundus Scan":
 
                 st.markdown("#### 📄 Certified Clinical Report & EHR Data Export")
                 try:
+                    overlay_for_pdf = st.session_state.get(
+                        "single_latest_overlay",
+                        generate_cam_overlay(proc_rgb, heatmap)
+                    )
                     pdf_bytes = generate_pdf_report(
                         patient_info=patient_info_dict,
                         stage_name=DIAGNOSIS_INFO[pred_class]['name'],
                         confidence=confidence,
                         original_rgb=cv2.resize(img_rgb, (300, 300)),
-                        gradcam_rgb=cv2.resize(overlay, (300, 300)),
+                        gradcam_rgb=cv2.resize(overlay_for_pdf, (300, 300)),
                         clinical_notes_text=final_notes,
                         stage_idx=pred_class,
                         csme_info=csme_res,
@@ -2268,51 +2516,21 @@ elif screening_mode == "Clinical Bilateral Screening (OD & OS)":
 
             # ----------------- TAB 1: CLINICAL VIEW & DUAL SCANS -----------------
             with tab_diag:
-                ctrl_col1, ctrl_col2 = st.columns([2.5, 1.5])
-                with ctrl_col1:
-                    bi_view_mode = st.radio(
-                        "Dual Eye View:",
-                        ["📸 Raw Fundus Scans", "🔥 Grad-CAM++ Lesions", "🔬 Ben Graham Contrast", "🎯 ETDRS Macular Field"],
-                        horizontal=True,
-                        key="bi_view_mode"
-                    )
-                with ctrl_col2:
-                    with st.expander("⚙️ Heatmap Display Settings", expanded=False):
-                        selected_cmap = st.selectbox(
-                            "Colormap:",
-                            list(COLORMAP_OPTIONS.keys()),
-                            index=0,
-                            key="bilateral_cmap"
-                        )
-                        cam_alpha = st.slider("Opacity (α):", 0.10, 0.90, 0.45, 0.05, key="bilateral_alpha")
-                        show_contours = st.checkbox("Outline Lesions", value=False, key="bilateral_contours")
-
-                overlay_od = generate_cam_overlay(proc_rgb_od, heatmap_od, colormap_name=selected_cmap, alpha=cam_alpha, show_contours=show_contours)
-                overlay_os = generate_cam_overlay(proc_rgb_os, heatmap_os, colormap_name=selected_cmap, alpha=cam_alpha, show_contours=show_contours)
-                short_cmap = selected_cmap.split()[0]
-
-                v_od, v_os = st.columns(2)
-                with v_od:
-                    st.markdown(f"#### 👁️ Right Eye (OD): {DIAGNOSIS_INFO[pred_class_od]['name']} ({conf_od:.1f}%)")
-                    if bi_view_mode == "📸 Raw Fundus Scans":
-                        st.image(img_rgb_od, caption=f"OD Original Fundus ({img_rgb_od.shape[1]}×{img_rgb_od.shape[0]} px)", use_container_width=True)
-                    elif bi_view_mode == "🔥 Grad-CAM++ Lesions":
-                        st.image(overlay_od, caption=f"OD Grad-CAM++ ({short_cmap} | α={cam_alpha:.2f})", use_container_width=True)
-                    elif bi_view_mode == "🔬 Ben Graham Contrast":
-                        st.image(proc_rgb_od, caption=f"OD Ben Graham Contrast ({current_target_size}×{current_target_size})", use_container_width=True)
-                    else:
-                        st.image(csme_od["annotated_rgb"], caption=f"OD Macula: {csme_od['status']} ({csme_od['score']:.1f}/100)", use_container_width=True)
-
-                with v_os:
-                    st.markdown(f"#### 👁️ Left Eye (OS): {DIAGNOSIS_INFO[pred_class_os]['name']} ({conf_os:.1f}%)")
-                    if bi_view_mode == "📸 Raw Fundus Scans":
-                        st.image(img_rgb_os, caption=f"OS Original Fundus ({img_rgb_os.shape[1]}×{img_rgb_os.shape[0]} px)", use_container_width=True)
-                    elif bi_view_mode == "🔥 Grad-CAM++ Lesions":
-                        st.image(overlay_os, caption=f"OS Grad-CAM++ ({short_cmap} | α={cam_alpha:.2f})", use_container_width=True)
-                    elif bi_view_mode == "🔬 Ben Graham Contrast":
-                        st.image(proc_rgb_os, caption=f"OS Ben Graham Contrast ({current_target_size}×{current_target_size})", use_container_width=True)
-                    else:
-                        st.image(csme_os["annotated_rgb"], caption=f"OS Macula: {csme_os['status']} ({csme_os['score']:.1f}/100)", use_container_width=True)
+                render_bilateral_scan_explorer(
+                    img_rgb_od=img_rgb_od,
+                    proc_rgb_od=proc_rgb_od,
+                    heatmap_od=heatmap_od,
+                    csme_od=csme_od,
+                    pred_class_od=pred_class_od,
+                    conf_od=conf_od,
+                    img_rgb_os=img_rgb_os,
+                    proc_rgb_os=proc_rgb_os,
+                    heatmap_os=heatmap_os,
+                    csme_os=csme_os,
+                    pred_class_os=pred_class_os,
+                    conf_os=conf_os,
+                    current_target_size=current_target_size
+                )
 
                 # Overall Protocol Card
                 st.markdown(
@@ -2434,17 +2652,25 @@ elif screening_mode == "Clinical Bilateral Screening (OD & OS)":
 
                 st.markdown("#### 📄 Certified Bilateral Report & EHR Data Export")
                 try:
+                    overlay_od_pdf = st.session_state.get(
+                        "bilateral_latest_overlay_od",
+                        generate_cam_overlay(proc_rgb_od, heatmap_od)
+                    )
+                    overlay_os_pdf = st.session_state.get(
+                        "bilateral_latest_overlay_os",
+                        generate_cam_overlay(proc_rgb_os, heatmap_os)
+                    )
                     pdf_bytes = generate_bilateral_pdf_report(
                         patient_info=patient_info_dict,
                         od_stage_idx=pred_class_od,
                         od_confidence=conf_od,
                         od_orig_rgb=cv2.resize(img_rgb_od, (300, 300)),
-                        od_cam_rgb=cv2.resize(overlay_od, (300, 300)),
+                        od_cam_rgb=cv2.resize(overlay_od_pdf, (300, 300)),
                         od_blur=blur_od,
                         os_stage_idx=pred_class_os,
                         os_confidence=conf_os,
                         os_orig_rgb=cv2.resize(img_rgb_os, (300, 300)),
-                        os_cam_rgb=cv2.resize(overlay_os, (300, 300)),
+                        os_cam_rgb=cv2.resize(overlay_os_pdf, (300, 300)),
                         os_blur=blur_os,
                         clinical_notes_text=final_notes,
                         od_csme=csme_od,
@@ -2676,54 +2902,7 @@ elif screening_mode == "Screening Camp Batch Processing (Bulk Triage)":
             # Filterable Triage Manifest
             st.markdown("---")
             st.subheader("📋 Screening Camp Patient Manifest & Triage Register")
-
-            filter_opt = st.selectbox(
-                "Filter Cohort by Clinical Triage Category:",
-                [
-                    "All Patients (Complete Manifest)",
-                    "Referable DR Only (Stage >= 2 or CSME)",
-                    "Urgent / Sight-Threatening DR (Stage 3 & 4)",
-                    "Macular CSME Alert Only (Moderate / High)",
-                    "Quality Rejected Scans Only (Need Re-acquisition)"
-                ]
-            )
-
-            if filter_opt == "Referable DR Only (Stage >= 2 or CSME)":
-                filtered_results = [r for r in results if "Yes" in str(r.get("Referable_DR", ""))]
-            elif filter_opt == "Urgent / Sight-Threatening DR (Stage 3 & 4)":
-                filtered_results = [r for r in results if r.get("DR_Stage_Index") in [3, 4]]
-            elif filter_opt == "Macular CSME Alert Only (Moderate / High)":
-                filtered_results = [r for r in results if any(w in str(r.get("CSME_Risk", "")) for w in ["Moderate", "High"])]
-            elif filter_opt == "Quality Rejected Scans Only (Need Re-acquisition)":
-                filtered_results = [r for r in results if r.get("Quality_Status") == "Rejected"]
-            else:
-                filtered_results = results
-
-            clean_display_data = [{k: v for k, v in r.items() if not k.startswith('_')} for r in filtered_results]
-            df_display = pd.DataFrame(clean_display_data)
-            st.dataframe(df_display, use_container_width=True)
-            st.caption(f"Showing {len(filtered_results)} of {total_n} cases.")
-
-            # Collapsible Visual Patient Gallery
-            with st.expander(f"👁️ View Case Scans & XAI Lesion Overlays ({len(filtered_results)} Filtered Cases)", expanded=False):
-                st.write("Browse original retinal scans, Grad-CAM++ lesion heatmaps, and macular edema (CSME) threat zones.")
-                for item in filtered_results:
-                    st.markdown(f"#### 📄 `{item.get('Scan_ID')}` — {item.get('DR_Stage')} | {item.get('CSME_Risk')}")
-                    if item.get("Quality_Status") == "Passed" and item.get("_img_rgb") is not None:
-                        g_col1, g_col2, g_col3 = st.columns(3)
-                        with g_col1:
-                            st.image(item["_img_rgb"], caption="1. Original Scan", use_container_width=True)
-                        with g_col2:
-                            if item.get("_overlay_rgb") is not None:
-                                st.image(item["_overlay_rgb"], caption=f"2. Grad-CAM++ ({item['DR_Stage']})", use_container_width=True)
-                        with g_col3:
-                            if item.get("_csme_rgb") is not None:
-                                st.image(item["_csme_rgb"], caption=f"3. Macular Zones & CSME ({item['CSME_Risk']})", use_container_width=True)
-                    else:
-                        st.warning(f"Scan failed automated quality check: {item.get('Quality_Notes', 'Quality Check Failed')}. Re-acquisition required.")
-                        if item.get("_img_rgb") is not None:
-                            st.image(item["_img_rgb"], caption="Rejected Scan (Failed Quality Check)", width=350)
-                    st.markdown("---")
+            render_camp_batch_explorer(results)
 
             # Export
             st.markdown("---")
@@ -2736,7 +2915,7 @@ elif screening_mode == "Screening Camp Batch Processing (Bulk Triage)":
                     data=csv_bytes,
                     file_name=f"Camp_Manifest_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
                     mime="text/csv",
-                    use_container_width=True
+                    width="stretch"
                 )
             with exp_c2:
                 st.download_button(
@@ -2744,5 +2923,5 @@ elif screening_mode == "Screening Camp Batch Processing (Bulk Triage)":
                     data=zip_bytes,
                     file_name=f"Camp_Triage_Package_{datetime.now().strftime('%Y%m%d_%H%M')}.zip",
                     mime="application/zip",
-                    use_container_width=True
+                    width="stretch"
                 )

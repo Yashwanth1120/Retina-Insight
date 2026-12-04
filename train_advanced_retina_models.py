@@ -158,23 +158,47 @@ class CoralLoss(nn.Module):
         loss = F.binary_cross_entropy_with_logits(task_logits, binary_targets)
         return loss
 
+def ordinal_logits_to_probs(logits, temp=1.0):
+    """Converts (B, K-1) CORAL ordinal logits P(y > k) into calibrated (B, K) class probabilities."""
+    cum_probs = torch.sigmoid(logits / temp)
+    num_tasks = cum_probs.size(1)
+    probs = torch.zeros((cum_probs.size(0), num_tasks + 1), dtype=cum_probs.dtype, device=cum_probs.device)
+    probs[:, 0] = 1.0 - cum_probs[:, 0]
+    for k in range(1, num_tasks):
+        probs[:, k] = cum_probs[:, k - 1] - cum_probs[:, k]
+    probs[:, num_tasks] = cum_probs[:, num_tasks - 1]
+    probs = torch.clamp(probs, min=1e-7)
+    return probs / probs.sum(dim=1, keepdim=True)
+
+
 # ----------------- TEMPERATURE SCALING -----------------
 class TemperatureScaler(nn.Module):
     """Optimizes temperature T via L-BFGS on validation logits to minimize negative log likelihood."""
-    def __init__(self):
+    def __init__(self, use_ordinal=False):
         super(TemperatureScaler, self).__init__()
         self.temperature = nn.Parameter(torch.ones(1) * 1.5)
+        self.use_ordinal = use_ordinal
 
     def forward(self, logits):
         return logits / self.temperature
 
     def fit(self, val_logits, val_labels):
-        nll_criterion = nn.CrossEntropyLoss()
+        if self.use_ordinal:
+            num_tasks = val_logits.size(1)
+            binary_targets = torch.zeros_like(val_logits)
+            for i in range(num_tasks):
+                binary_targets[:, i] = (val_labels > i).float()
+            criterion = nn.BCEWithLogitsLoss()
+            targets_for_loss = binary_targets
+        else:
+            criterion = nn.CrossEntropyLoss()
+            targets_for_loss = val_labels
+
         optimizer = optim.LBFGS([self.temperature], lr=0.01, max_iter=50)
 
         def eval_loss():
             optimizer.zero_grad()
-            loss = nll_criterion(self.forward(val_logits), val_labels)
+            loss = criterion(self.forward(val_logits), targets_for_loss)
             loss.backward()
             return loss
 
@@ -318,7 +342,7 @@ def run_training_pipeline(
     val_logits_all = torch.cat(val_logits_list)
     val_targets_all = torch.cat(val_targets_list)
 
-    scaler = TemperatureScaler().to(device)
+    scaler = TemperatureScaler(use_ordinal=use_ordinal).to(device)
     fitted_temp = scaler.fit(val_logits_all, val_targets_all)
     print(f"[+] Fitted Temperature (T): {fitted_temp:.4f}")
 
@@ -327,8 +351,11 @@ def run_training_pipeline(
     with torch.no_grad():
         for imgs, lbls in test_loader:
             imgs = imgs.to(device)
-            cal_logits = model(imgs) / fitted_temp
-            probs = F.softmax(cal_logits, dim=1)
+            raw_logits = model(imgs)
+            if use_ordinal:
+                probs = ordinal_logits_to_probs(raw_logits, temp=fitted_temp)
+            else:
+                probs = F.softmax(raw_logits / fitted_temp, dim=1)
             preds = torch.argmax(probs, dim=1)
             test_preds.extend(preds.cpu().numpy())
             test_targets.extend(lbls.numpy())
@@ -375,7 +402,8 @@ if __name__ == "__main__":
     parser.add_argument("--csv", type=str, default="train.csv", help="Path to labels CSV")
     parser.add_argument("--images", type=str, default="train_images", help="Path to images directory")
     parser.add_argument("--backbone", type=str, default="convnext_tiny", choices=["convnext_tiny", "efficientnet_b4", "efficientnet_b0", "swin_t"])
-    parser.add_argument("--size", type=int, default=512, choices=[256, 384, 512])
+    parser.add_argument("--size", "--resolution", dest="size", type=int, default=512, choices=[256, 380, 384, 512])
+    parser.add_argument("--loss", type=str, default="ce", choices=["ce", "coral"], help="Loss function: ce (Cross-Entropy) or coral (Ordinal CORAL)")
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=2e-4)
@@ -390,5 +418,6 @@ if __name__ == "__main__":
         target_size=args.size,
         epochs=args.epochs,
         batch_size=args.batch_size,
-        lr=args.lr
+        lr=args.lr,
+        use_ordinal=(args.loss == "coral")
     )

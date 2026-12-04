@@ -10,3 +10,4 @@ temp_*.jpg
 test_images/
 eval_*/
 .pytest_cache/
+Major project documents/

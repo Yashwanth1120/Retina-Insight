@@ -229,6 +229,27 @@ def test_build_retina_model_architectures():
         assert model is not None
         assert target_layer is not None
 
+
+def test_multibackbone_gradcam_and_overlay_resolutions():
+    """Verifies Grad-CAM++ and overlay blending succeed at each backbone's native resolution."""
+    import torch
+    dummy_bgr = np.full((300, 300, 3), 128, dtype=np.uint8)
+    for b_key, meta in SUPPORTED_BACKBONES.items():
+        res = meta["default_resolution"]
+        model, target_layer = build_retina_model(backbone=b_key, num_classes=5)
+        from engine import GradCAMPlusPlus
+        cam = GradCAMPlusPlus(model, target_layer)
+        proc_rgb, probs, pred_class, heatmap = run_inference_engine(
+            model, cam, torch.device("cpu"), dummy_bgr, use_tta=False, target_size=res
+        )
+        assert proc_rgb.shape == (res, res, 3)
+        assert heatmap.shape == (res, res)
+        assert np.isfinite(heatmap).all()
+        assert 0.0 <= heatmap.min() <= heatmap.max() <= 1.0
+        overlay = generate_cam_overlay(proc_rgb, heatmap, show_contours=True)
+        assert overlay.shape == (res, res, 3)
+        assert overlay.dtype == np.uint8
+
 def test_load_inference_system_fallback():
     """Verifies load_inference_system gracefully falls back to baseline weights when dedicated weights are absent."""
     model, cam, temp, temp_from_file, dev = load_inference_system(backbone="convnext_tiny")

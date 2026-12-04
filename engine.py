@@ -273,7 +273,8 @@ class GradCAMPlusPlus:
         cam = torch.maximum(cam, torch.zeros_like(cam))
 
         cam_np = cam[0, 0].cpu().numpy().astype(np.float32)
-        cam_np = cv2.resize(cam_np, (256, 256))
+        target_h, target_w = int(input_tensor.shape[2]), int(input_tensor.shape[3])
+        cam_np = cv2.resize(cam_np, (target_w, target_h))
         cam_min, cam_max = np.min(cam_np), np.max(cam_np)
         if cam_max > cam_min:
             cam_np = (cam_np - cam_min) / (cam_max - cam_min + 1e-8)
@@ -286,8 +287,10 @@ class GradCAMPlusPlus:
         return cam_np, target_class, logits
 
 
-def generate_cam_overlay(base_rgb, heatmap, colormap_name="JET (Classic Ophthalmology)", alpha=0.45, show_contours=False):
+def generate_cam_overlay(base_rgb, heatmap, colormap_name="JET (Classic Ophthalmology)", alpha=0.45, show_contours=False, contour_thresh=0.60):
     """Renders customized clinical overlay with selectable colormap, alpha opacity, and optional lesion contours."""
+    if heatmap.shape[:2] != base_rgb.shape[:2]:
+        heatmap = cv2.resize(heatmap.astype(np.float32), (base_rgb.shape[1], base_rgb.shape[0]))
     cmap_code = COLORMAP_OPTIONS.get(colormap_name, cv2.COLORMAP_JET)
     heatmap_u8 = np.uint8(255 * np.clip(heatmap, 0.0, 1.0))
     heatmap_colored = cv2.applyColorMap(heatmap_u8, cmap_code)
@@ -297,7 +300,7 @@ def generate_cam_overlay(base_rgb, heatmap, colormap_name="JET (Classic Ophthalm
     overlay = cv2.addWeighted(base_rgb, 1.0 - alpha_val, heatmap_colored, alpha_val, 0)
 
     if show_contours:
-        thresh = np.uint8((heatmap > 0.60) * 255)
+        thresh = np.uint8((heatmap > float(contour_thresh)) * 255)
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         cv2.drawContours(overlay, contours, -1, (255, 255, 255), 1)
 
@@ -463,7 +466,8 @@ def build_retina_model(backbone="efficientnet_b0", num_classes=5):
             nn.Dropout(p=0.35),
             nn.Linear(in_feat, num_classes)
         )
-        target_layer = model.features[-1]
+        # model.permute converts [B, H, W, C] -> [B, C, H, W] for 2D Grad-CAM++
+        target_layer = model.permute
     elif b_key in ["resnet50", "resnet_50"]:
         model = models.resnet50(weights=None)
         in_feat = model.fc.in_features
