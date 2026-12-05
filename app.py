@@ -22,13 +22,6 @@ from engine import (
     generate_cam_overlay,
 )
 
-# Optional Google GenAI SDK
-try:
-    from google import genai
-    GENAI_AVAILABLE = True
-except ImportError:
-    GENAI_AVAILABLE = False
-
 # PDF Generation Libraries
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Image as RLImage, Table, TableStyle
@@ -587,7 +580,7 @@ def run_inference(img_bgr, temp, use_tta=True, multi_scale=False, target_size=25
 
     return proc_rgb, probs, int(pred_class), heatmap
 
-# ----------------- CLINICAL NOTES (GENAI + OFFLINE) -----------------
+# ----------------- CLINICAL NOTES (OFFLINE ENGINE) -----------------
 def _offline_notes(stage_idx, stage_name, confidence, patient_info, csme_info=None):
     patient_messages = {
         0: "The automated screening model did not find signs of diabetic retinopathy in this image. Continue good blood sugar control and keep up regular eye screening (about every 12 months, or as your doctor advises).",
@@ -611,54 +604,9 @@ def _offline_notes(stage_idx, stage_name, confidence, patient_info, csme_info=No
         f"*{DISCLAIMER_TEXT}*"
     )
 
-def _gemini_notes(stage_name, confidence, patient_info, api_key, csme_info=None):
-    # No patient name or other direct identifiers are sent to the external API.
-    client = genai.Client(api_key=api_key)
-    csme_str = csme_info.get("name", "CSME Low / Negative") if csme_info else "CSME Low / Negative"
-    prompt = f"""
-You are an assistant helping draft notes for a diabetic retinopathy screening report.
-Patient: {patient_info.get('age')} years old, diabetes duration {patient_info.get('duration')} years, HbA1c {patient_info.get('hba1c')}%.
-Automated screening result: {stage_name} with {confidence:.1f}% calibrated confidence.
-Macular Edema (CSME) Status: {csme_str}.
-
-Rules:
-- Base your text ONLY on the screening result above.
-- Explicitly report both Retinopathy Stage and Macular Edema (CSME) risk.
-- State clearly that this is an automated screening result that must be confirmed by an ophthalmologist.
-- Be concise and avoid unsupported medical claims.
-
-Write two sections with these exact headings:
-### Patient Explanation
-(clear, empathetic, no jargon)
-### Clinical SOAP Note
-(Subjective, Objective, Assessment, Plan for the attending doctor)
-"""
-    response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-    return response.text
-
 def generate_clinical_notes(stage_idx, stage_name, confidence, patient_info, api_key=None, csme_info=None):
-    """Returns (notes_text, used_gemini, error_message). Gemini results are cached per session
-    so Streamlit reruns do not trigger repeated API calls."""
-    error_msg = None
-    csme_key_str = csme_info.get("key", "Low") if csme_info else "Low"
-    if api_key and GENAI_AVAILABLE:
-        cache = st.session_state.setdefault("gemini_cache", {})
-        key = (stage_idx, round(float(confidence), 1), patient_info.get('age'),
-               patient_info.get('duration'), patient_info.get('hba1c'), csme_key_str)
-        if key in cache:
-            return cache[key], True, None
-        try:
-            text = _gemini_notes(stage_name, confidence, patient_info, api_key, csme_info=csme_info)
-            if text:
-                cache[key] = text
-                return text, True, None
-            error_msg = "Gemini returned an empty response."
-        except Exception as e:
-            error_msg = f"Gemini request failed ({type(e).__name__}); showing the offline summary instead."
-    elif api_key and not GENAI_AVAILABLE:
-        error_msg = "google-genai is not installed; showing the offline summary instead."
-
-    return _offline_notes(stage_idx, stage_name, confidence, patient_info, csme_info=csme_info), False, error_msg
+    """Returns (notes_text, used_cloud_llm, error_message) strictly via the local offline engine."""
+    return _offline_notes(stage_idx, stage_name, confidence, patient_info, csme_info=csme_info), False, None
 
 def get_sample_image(stage_num, case_idx=0):
     """Finds and loads the image for stage_num and case_idx from sample_images directory."""
@@ -716,61 +664,9 @@ Grad-CAM++ maps indicate microvascular attention regions; clinician verification
         f"*{DISCLAIMER_TEXT}*"
     )
 
-def _gemini_bilateral_notes(patient_info, od_stage, od_conf, os_stage, os_conf, api_key, od_csme=None, os_csme=None):
-    client = genai.Client(api_key=api_key)
-    overall_stage = max(od_stage, os_stage)
-    diff = abs(od_stage - os_stage)
-    higher_eye_str = "Right Eye (OD)" if od_stage > os_stage else "Left Eye (OS)" if os_stage > od_stage else "Both Eyes (OD & OS)"
-    od_csme_str = od_csme.get("name", "CSME Low / Negative") if od_csme else "CSME Low / Negative"
-    os_csme_str = os_csme.get("name", "CSME Low / Negative") if os_csme else "CSME Low / Negative"
-    prompt = f"""
-You are an ophthalmic clinical assistant drafting notes for a bilateral diabetic retinopathy screening report.
-Patient: {patient_info.get('age')} years old, diabetes duration {patient_info.get('duration')} years, HbA1c {patient_info.get('hba1c')}%.
-Screening protocol: Bilateral (OD vs. OS).
-Right Eye (OD): {DIAGNOSIS_INFO[od_stage]['name']} with {od_conf:.1f}% calibrated confidence. Macular Status: {od_csme_str}.
-Left Eye (OS): {DIAGNOSIS_INFO[os_stage]['name']} with {os_conf:.1f}% calibrated confidence. Macular Status: {os_csme_str}.
-Overall Patient Stage: {DIAGNOSIS_INFO[overall_stage]['name']} (governed by {higher_eye_str}).
-Inter-Ocular Discrepancy: Δ = {diff} stages.
-
-Rules:
-- Base text ONLY on the automated screening results above.
-- Mention both OD and OS findings, including Retinopathy Stage and Macular Edema (CSME) risk.
-- Explain that overall urgency is dictated by the worse eye.
-- If inter-ocular discrepancy is >= 2 stages, note that marked asymmetry warrants systemic/carotid Doppler evaluation.
-- State clearly that this is an automated screening result that requires clinician confirmation.
-- Be concise and medically professional.
-
-Write two sections with these exact headings:
-### Bilateral Patient Explanation
-(clear, empathetic, no jargon, explaining both eyes)
-### Clinical SOAP Note (Bilateral)
-(Subjective, Objective, Assessment, Plan for the attending ophthalmologist)
-"""
-    response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-    return response.text
-
 def generate_bilateral_clinical_notes(patient_info, od_stage, od_conf, os_stage, os_conf, api_key=None, od_csme=None, os_csme=None):
-    error_msg = None
-    od_c_key = od_csme.get("key", "Low") if od_csme else "Low"
-    os_c_key = os_csme.get("key", "Low") if os_csme else "Low"
-    if api_key and GENAI_AVAILABLE:
-        cache = st.session_state.setdefault("gemini_cache", {})
-        key = ("bilateral", od_stage, round(float(od_conf), 1), os_stage, round(float(os_conf), 1),
-               patient_info.get('age'), patient_info.get('duration'), patient_info.get('hba1c'), od_c_key, os_c_key)
-        if key in cache:
-            return cache[key], True, None
-        try:
-            text = _gemini_bilateral_notes(patient_info, od_stage, od_conf, os_stage, os_conf, api_key, od_csme=od_csme, os_csme=os_csme)
-            if text:
-                cache[key] = text
-                return text, True, None
-            error_msg = "Gemini returned an empty response."
-        except Exception as e:
-            error_msg = f"Gemini request failed ({type(e).__name__}); showing the offline summary instead."
-    elif api_key and not GENAI_AVAILABLE:
-        error_msg = "google-genai is not installed; showing the offline summary instead."
-
-    return _offline_bilateral_notes(patient_info, od_stage, od_conf, os_stage, os_conf, od_csme=od_csme, os_csme=os_csme), False, error_msg
+    """Returns bilateral (notes_text, used_cloud_llm, error_message) strictly via the local offline engine."""
+    return _offline_bilateral_notes(patient_info, od_stage, od_conf, os_stage, os_conf, od_csme=od_csme, os_csme=os_csme), False, None
 
 # ----------------- PDF REPORT BUILDER -----------------
 _UNSUPPORTED_CHARS = re.compile(r'[^\x00-\x7F\u00A0-\u00FF\u2013\u2014\u2018\u2019\u201C\u201D\u2022]')
@@ -1942,20 +1838,12 @@ if screening_mode != "Screening Camp Batch Processing (Bulk Triage)":
         p_gender = st.selectbox("Gender", ["Male", "Female", "Other"])
         p_duration = st.number_input("Diabetes Duration (Years)", min_value=0, max_value=50, value=9)
         p_hba1c = st.number_input("Recent HbA1c (%)", min_value=4.0, max_value=16.0, value=8.4, step=0.1)
-
-    # Gemini API Key
-    with st.sidebar.expander("🤖 Gemini GenAI Key (Optional)", expanded=False):
-        gemini_key = st.text_input(
-            "Gemini API Key", type="password",
-            help="Leave empty to use the built-in offline summary. Patient name is never sent to Gemini."
-        )
 else:
     p_name = "Camp Screening Patient"
     p_age = 50
     p_gender = "Other"
     p_duration = 8
     p_hba1c = 8.0
-    gemini_key = ""
 
 # Inference & Quality Settings
 st.sidebar.markdown("---")
@@ -2362,21 +2250,15 @@ if screening_mode == "Single Fundus Scan":
                     "location": loc_clean
                 }
 
-                notes_text, is_gemini, notes_error = generate_clinical_notes(
+                notes_text, _, _ = generate_clinical_notes(
                     stage_idx=pred_class,
                     stage_name=DIAGNOSIS_INFO[pred_class]['name'],
                     confidence=confidence,
                     patient_info=patient_info_dict,
-                    api_key=gemini_key.strip() if gemini_key else None,
                     csme_info=csme_res
                 )
 
-                if notes_error:
-                    st.warning(f"ℹ️ {notes_error}")
-                if is_gemini:
-                    st.success("🤖 Notes drafted by **Gemini (gemini-2.5-flash)** from screening results only.")
-                else:
-                    st.caption("ℹ️ Clinical notes generated by the built-in offline clinical engine.")
+                st.caption("ℹ️ Clinical notes generated locally by the built-in offline clinical engine.")
 
                 clinician_info, final_notes = render_clinician_signoff_section(notes_text, key_prefix="single")
 
@@ -2630,23 +2512,17 @@ elif screening_mode == "Clinical Bilateral Screening (OD & OS)":
                     "location": loc_clean
                 }
 
-                notes_text, is_gemini, notes_error = generate_bilateral_clinical_notes(
+                notes_text, _, _ = generate_bilateral_clinical_notes(
                     patient_info=patient_info_dict,
                     od_stage=pred_class_od,
                     od_conf=conf_od,
                     os_stage=pred_class_os,
                     os_conf=conf_os,
-                    api_key=gemini_key.strip() if gemini_key else None,
                     od_csme=csme_od,
                     os_csme=csme_os
                 )
 
-                if notes_error:
-                    st.warning(f"ℹ️ {notes_error}")
-                if is_gemini:
-                    st.success("🤖 Bilateral notes drafted by **Gemini (gemini-2.5-flash)** from screening results only.")
-                else:
-                    st.caption("ℹ️ Bilateral notes generated by the built-in offline clinical engine.")
+                st.caption("ℹ️ Bilateral notes generated locally by the built-in offline clinical engine.")
 
                 clinician_info, final_notes = render_clinician_signoff_section(notes_text, key_prefix="bilateral")
 

@@ -8,7 +8,7 @@ This workspace memory file applies to all conversations working in `D:/Yashwanth
 - **Institution & Batch:** CMR College of Engineering & Technology (UGC Autonomous), Dept. of CSE (AI & ML), Hyderabad — Major Project Phase-1 (2026–2027), Batch No. 38
 - **Team & Guide:** L. Yashwanth (`23H51A66Y6`), G. Aishwarya (`23H51A66X3`), J. Sravan Kumar (`23H51A66Y1`); Project Guide: Ms. Ruquia Taha
 - **Remote Repository:** `https://github.com/Yashwanth1120/Retina-Insight.git` (`main`)
-- **Live Cloud Demo:** `https://retina-insight-9amtvfcupzmubdubgigw4v.streamlit.app/`
+- **Runtime Mode:** 100% Local & Offline-First (`uvicorn api:app --host 127.0.0.1 --port 8000` -> `/ui/`, plus optional local Streamlit `app.py`).
 - **Local Hardware Note:** User laptop has NVIDIA GeForce MX330 (2 GB VRAM) — heavy training runs on Kaggle/Colab cloud GPUs; local inference runs CPU/low-VRAM safely under 1s.
 
 ## 2. Core Architecture, Datasets & Verified Benchmarks
@@ -21,16 +21,17 @@ This workspace memory file applies to all conversations working in `D:/Yashwanth
   - `check_samples.py` (4-fold TTA): `100.00%` (25/25), QWK `1.0000`, Referable DR sensitivity `100.0%` (15/15) and specificity `100.0%` (10/10), `25/25` Grad-CAM++ overlays.
   - **15-Epoch Research Retraining (`retina_insight_paper_retraining.ipynb`):** Held-out 550-scan APTOS test split achieved QWK `0.8752`, Referable DR AUC `0.9821`, Within-1-Stage Concordance `95.64%`, ECE `6.20%` (`T = 1.4146`).
 - **Workspace File Map:**
-  - `app.py` — Streamlit clinical UI (Single Fundus Scan, Bilateral OD vs. OS, Screening Camp Batch, `@st.fragment` explorers, location-based hospital finder, PDF export).
-  - `engine.py` — Core ML, optical/color QA heuristics, Ben Graham filter (`fast_ben_graham`), `GradCAM` & `GradCAMPlusPlus`, `generate_cam_overlay`, CSME/macular exudate risk (`assess_macular_exudate_risk`), Temperature Scaling + `<60%` uncertainty flag, ICO care pathways, offline/Gemini SOAP notes, ReportLab PDF & camp ZIP exporters.
-  - `api.py` — FastAPI v2.5.0 service exposing `/`, `/health`, `/benchmarks`, `/screen`, `/screen/bilateral`, `/screen/batch`, `/export/pdf`, `/export/pdf/bilateral`, `/export/camp-archive`.
-  - `train_advanced_retina_models.py` — Multi-backbone (`efficientnet_b0`, `efficientnet_b4`, `convnext_small`, `swin_t`), 512px, CORAL/CE training pipeline.
-  - `evaluate_model.py`, `check_samples.py`, `test_bilateral_screening.py`, `tests/` (`25` unit/API tests).
+  - `frontend/` — Standalone Dual-Mode HTML/CSS/JS UI served cleanly at `/ui/` by `api.py` (Patient / Field-Worker View + Doctor Review View, voice guidance, Camp Batch UI).
+  - `app.py` — Optional local Streamlit clinical UI (Single Fundus Scan, Bilateral OD vs. OS, Screening Camp Batch, `@st.fragment` explorers, location-based hospital finder, PDF export).
+  - `engine.py` — Core ML, upgraded Fundus vs. Non-Fundus/FOV/glare/blur gatekeeper (`evaluate_gatekeeper`), Ben Graham filter (`fast_ben_graham`), `GradCAM` & `GradCAMPlusPlus`, `generate_cam_overlay`, CSME/macular exudate risk, Temperature Scaling + `<60%` uncertainty flag, ICO care pathways, 100% offline SOAP notes, ReportLab PDF & camp ZIP exporters.
+  - `api.py` — FastAPI v2.5.0 local service exposing `/`, `/ui/`, `/sample_images/`, `/health`, `/api/v1/benchmarks`, `/api/v1/screen`, `/api/v1/screen-bilateral`, `/api/v1/screen-batch`, `/api/v1/report/pdf`, `/api/v1/report/bilateral-pdf`, `/api/v1/report/camp-archive`.
+  - `train_advanced_retina_models.py` — Multi-backbone (`efficientnet_b0`, `efficientnet_b4`, `convnext_small`/`convnext_tiny`, `swin_t`), 512px, CORAL/CE training pipeline.
+  - `evaluate_model.py`, `check_samples.py`, `test_bilateral_screening.py`, `tests/` (`37` unit/API tests).
   - `Major project documents/` — Uncommitted local backup (`.gitignored`) holding the 37-page `.docx`/`.pdf` reports, handbooks, and diagrams from the B.Tech guidance session.
 
 ## 3. Strict Non-Negotiable Project Rules (From B.Tech Guidance History)
 1. **White-Labeled Clinical Look:** Do NOT show Streamlit branding, top GitHub/menu icons, bottom "Created by / Hosted with Streamlit" footers, or CMR College lines inside the web app UI or PDF screening reports.
-2. **Strict Patient Privacy (Zero Public PHI):** NEVER create or expose a persistent patient table, CSV registry (`screening_records.csv`), or cross-session history of patient names/diagnoses. Keep patient info strictly ephemeral in RAM per active session, and NEVER send patient names to Gemini API.
+2. **Strict Patient Privacy (Zero Public PHI):** NEVER create or expose a persistent patient table, CSV registry (`screening_records.csv`), or cross-session history of patient names/diagnoses. Keep patient info strictly ephemeral in RAM per active session, and operate strictly offline with zero external LLM/cloud calls.
 3. **Linked Sample Patient Profiles:** Switching preset sample patient cases must consistently update linked metadata (Name, Age, Diabetes Duration, HbA1c, SOAP notes, and PDF filename).
 4. **Unified Simple Layout & Disclaimers:** Keep the UI clean, unified (not fragmented into confusing standalone links), simple for B.Tech viva explanation, accessible even to non-technical/illiterate patients when requested, with ICO triage timelines, Google Maps location specialist finder, and the non-diagnostic screening disclaimer.
 5. **Academic Docs & Citations:** Preserve borders/logos/tables/colors in formal templates, **avoid italics** in reports, and cite recent (**2023–2026**) reputable venues (e.g., **IEEE**) with verified links.

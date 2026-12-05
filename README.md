@@ -1,8 +1,6 @@
 # Retina Insight: Explainable AI for Diabetic Retinopathy Screening
 
-A Streamlit application that grades diabetic retinopathy (DR) from retinal fundus photographs on a 0 to 4 scale, shows how confident the model is, highlights the image regions that influenced the prediction (Grad-CAM), and exports a PDF screening report.
-
-**Live demo:** [https://retina-insight-9amtvfcupzmubdubgigw4v.streamlit.app/](https://retina-insight-9amtvfcupzmubdubgigw4v.streamlit.app/)
+A local-first clinical decision-support application (FastAPI + Dual-Mode Standalone Web UI + Streamlit workstation) that grades diabetic retinopathy (DR) from retinal fundus photographs on a 0 to 4 ICDR scale, calibrates prediction confidence, highlights lesion regions with Grad-CAM++, assesses macular edema (CSME) risk, and exports white-labeled zero-PHI PDF screening reports.
 
 > **Intended use: research and education only.** Retina Insight is a screening-aid prototype. It is not a medical device and its output is not a diagnosis. Every result must be reviewed by a qualified ophthalmologist.
 
@@ -82,35 +80,33 @@ Evaluated on the official IDRiD test split (103 images, from a different camera 
 3. **Model:** EfficientNet-B0 (ImageNet weights) with a 5-class head, dropout 0.3, class-weighted cross-entropy, AdamW (learning rate 3e-4), cosine schedule, 5 epochs. Augmentation: flips and rotation up to 15 degrees.
 4. **Calibration:** temperature scaling fitted with L-BFGS on the validation logits.
 5. **Explanation:** Grad-CAM on the last feature block.
-6. **Notes and PDF:** offline template or Gemini (optional), exported with ReportLab.
+6. **Notes and PDF:** 100% offline clinical summary & SOAP note template engine, exported in RAM with ReportLab.
 
 ## Run locally
 
-### 1. Interactive Clinical Decision Support Web Station (Streamlit)
+### 1. Unified Local App & Dual-Mode UI (FastAPI + Standalone UI — Recommended)
 ```bash
 pip install -r requirements.txt
-streamlit run app.py
+uvicorn api:app --host 127.0.0.1 --port 8000
 ```
-Optional: paste a Gemini API key in the sidebar for AI-drafted notes. Without a key, the app uses the built-in offline summary.
-
-### 2. Headless Hospital Integration API (FastAPI Microservice)
-```bash
-uvicorn api:app --host 0.0.0.0 --port 8000 --reload
-```
-Interactive OpenAPI / Swagger documentation is available at:
-`http://localhost:8000/docs` or `http://localhost:8000/redoc`
+Open **`http://127.0.0.1:8000/ui/`** in your browser for the full offline Dual-Mode UI (Patient / Field-Worker View & Doctor Review View), and `http://127.0.0.1:8000/docs` for interactive OpenAPI/Swagger endpoints:
 
 - **`POST /api/v1/screen`**: Automated single-eye fundus grading with TTA, CSME risk detection, and base64 Grad-CAM++ overlays.
 - **`POST /api/v1/screen-bilateral`**: Simultaneous dual-eye (OD vs OS) screening with inter-ocular asymmetry detection.
 - **`POST /api/v1/screen-batch`**: Bulk triage processing for community screening camps.
-- **`POST /api/v1/report/pdf`** and **`POST /api/v1/report/bilateral-pdf`**: Streams compiled ReportLab PDFs.
+- **`POST /api/v1/report/pdf`** and **`POST /api/v1/report/bilateral-pdf`**: Streams compiled ReportLab PDFs (with optional clinician override support).
 - **`POST /api/v1/report/camp-archive`**: Streams in-memory ZIP package with CSV manifest, executive summary, and overlays.
+
+### 2. Optional Local Streamlit Workstation
+```bash
+streamlit run app.py
+```
 
 ### 3. Run Automated CI/CD Test Suite (PyTest)
 ```bash
 pytest -v
 ```
-Runs 24 automated unit and integration tests across image quality heuristics, model architectures (EfficientNet-B0, ConvNeXt-Tiny, EfficientNet-B4, Swin-T), graceful weight fallbacks, CSME detection, PDF report generation with clinician sign-off, and all REST endpoints.
+Runs 37 automated unit and integration tests across image quality heuristics, gatekeeper error codes, model architectures (EfficientNet-B0, ConvNeXt-Tiny, EfficientNet-B4, Swin-T), graceful weight fallbacks, CSME detection, PDF report generation with clinician sign-off/override, and all REST/static UI endpoints.
 
 ## Modern Multi-Backbone Model Factory & Advanced Training
 
@@ -137,18 +133,19 @@ python evaluate_model.py --data test_images --csv labels.csv --out eval_results
 
 | Path | Purpose |
 |---|---|
-| `app.py` | Streamlit hospital-grade clinical workstation (v2.5) with multi-backbone selector & 512x512 resolution auto-adaptation |
-| `api.py` | FastAPI hospital microservice with OpenAPI/Swagger docs, multi-backbone querying & health probes |
-| `engine.py` | Clinical & algorithmic core engine: model factory, adaptive Ben Graham filter, CSME & Grad-CAM++ |
+| `frontend/` | Offline Dual-Mode clinical & patient/field-worker web UI served at `/ui/` |
+| `app.py` | Optional local Streamlit clinical workstation (v2.5) with multi-backbone selector |
+| `api.py` | FastAPI local microservice with `/ui/` static UI mount, OpenAPI/Swagger docs & zero-PHI headers |
+| `engine.py` | Clinical & algorithmic core engine: model factory, adaptive Ben Graham filter, CSME, offline SOAP & Grad-CAM++ |
 | `train_advanced_retina_models.py` | Advanced training pipeline (ConvNeXt, EfficientNet-B4, Swin-T, Ordinal CORAL, multi-cohort) |
-| `tests/` | Comprehensive PyTest suite (24 automated unit & API tests, 100% pass rate) |
+| `tests/` | Comprehensive PyTest suite (37 automated unit & API tests) |
 | `retina_insight_paper_retraining.ipynb` | Research retraining notebook (15 epochs, 3-way split, scale augmentation, calibration, IDRiD discovery) |
 | `best_retina_model.pth` | Trained EfficientNet-B0 weights (benchmark baseline) |
 | `temperature.txt` | Fitted calibration temperature ($T=1.3782$) |
 | `sample_images/` | 25 demo images from APTOS (22 were in the training split, 3 in validation; for demonstration only, not evidence of performance) |
 | `evaluate_model.py` | Evaluation script |
 | `check_samples.py` | Core verification benchmark across all 25 sample cases (100% accuracy, QWK 1.0000) |
-| `requirements.txt`, `packages.txt` | Dependencies for deployment |
+| `requirements.txt`, `packages.txt` | Python and system dependencies for cross-machine local setup |
 
 ## Data and attribution
 

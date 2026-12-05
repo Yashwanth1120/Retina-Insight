@@ -148,46 +148,60 @@ def collect_samples(data_dir, csv_path=None, id_col="id_code", label_col="diagno
     return samples
 
 # ======================= MODEL / INFERENCE =======================
-def load_model(model_path, device):
+def load_model(model_path, device, backbone="auto"):
+    """Loads single-tensor state_dict or rich training checkpoint dict (multi-backbone / CORAL)."""
     import torch
-    import torch.nn as nn
-    from torchvision import models
-    model = models.efficientnet_b0(weights=None)
-    model.classifier = nn.Sequential(nn.Dropout(p=0.3), nn.Linear(model.classifier[1].in_features, NUM_CLASSES))
-    model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
-    return model.to(device).eval()
+    from engine import build_retina_model
+
+    ckpt = torch.load(model_path, map_location=device, weights_only=False)
+    meta = {
+        "backbone": "efficientnet_b0",
+        "target_size": 256,
+        "use_ordinal": False,
+        "framing_invariant": False,
+        "fitted_temperature": None,
+        "referable_threshold": None,
+    }
+    if isinstance(ckpt, dict) and ("state_dict" in ckpt or "model" in ckpt):
+        meta["backbone"] = ckpt.get("backbone", "efficientnet_b0") if backbone == "auto" else backbone
+        meta["target_size"] = int(ckpt.get("target_size", 256))
+        meta["use_ordinal"] = bool(ckpt.get("use_ordinal", False))
+        meta["framing_invariant"] = bool(ckpt.get("framing_invariant", False))
+        meta["fitted_temperature"] = ckpt.get("fitted_temperature")
+        meta["referable_threshold"] = ckpt.get("referable_threshold")
+        state = ckpt.get("state_dict") or ckpt.get("model")
+    else:
+        meta["backbone"] = "efficientnet_b0" if backbone == "auto" else backbone
+        state = ckpt
+
+    num_out = 4 if meta["use_ordinal"] else NUM_CLASSES
+    model, _ = build_retina_model(backbone=meta["backbone"], num_classes=num_out)
+    model.load_state_dict(state)
+    model = model.to(device).eval()
+    model._eval_meta = meta
+    return model
+
 
 def crop_black_borders(bgr, thresh=15, min_frac=0.02):
     """Crop the dark margins around the fundus disc, then pad to a square (keeps aspect ratio)."""
-    import cv2
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    m = gray > thresh
-    rows = np.where(m.mean(axis=1) > min_frac)[0]
-    cols = np.where(m.mean(axis=0) > min_frac)[0]
-    if len(rows) == 0 or len(cols) == 0:
-        return bgr
-    bgr = bgr[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
-    h, w = bgr.shape[:2]
-    side = max(h, w)
-    top, left = (side - h) // 2, (side - w) // 2
-    return cv2.copyMakeBorder(bgr, top, side - h - top, left, side - w - left,
-                              cv2.BORDER_CONSTANT, value=(0, 0, 0))
+    from engine import crop_fundus_fov
+    return crop_fundus_fov(bgr, thresh=thresh, min_frac=min_frac, mask_exterior=True)
 
-def preprocess_image(path, crop=False):
-    """crop=False must stay identical to fast_ben_graham() + transforms in app.py."""
+
+def preprocess_image(path, crop=False, target_size=256, framing_invariant=False):
+    """Preprocesses fundus image; crop=False, target_size=256, framing_invariant=False matches legacy baseline."""
     import cv2
     from PIL import Image
+    from engine import fast_ben_graham
     bgr = cv2.imread(path)
     if bgr is None:
         return None
-    if crop:
-        bgr = crop_black_borders(bgr)
-    bgr = cv2.resize(bgr, (256, 256))
-    blurred = cv2.GaussianBlur(bgr, (0, 0), 10)
-    enhanced = cv2.addWeighted(bgr, 4, blurred, -4, 128)
+    use_fi = bool(crop or framing_invariant)
+    enhanced = fast_ben_graham(bgr, target_size=target_size, framing_invariant=use_fi)
     return Image.fromarray(cv2.cvtColor(enhanced, cv2.COLOR_BGR2RGB))
 
-def get_logits(model, samples, device, batch_size=32, crop=False, use_tta=False):
+
+def get_logits(model, samples, device, batch_size=32, crop=False, use_tta=False, target_size=256, framing_invariant=False, ort_session=None):
     import torch
     from torchvision import transforms
     tf = transforms.Compose([
@@ -196,10 +210,17 @@ def get_logits(model, samples, device, batch_size=32, crop=False, use_tta=False)
     ])
     all_logits, kept = [], []
 
+    def _infer(batch_tensor):
+        if ort_session is not None:
+            in_name = ort_session.get_inputs()[0].name
+            return ort_session.run(None, {in_name: batch_tensor.numpy().astype(np.float32)})[0]
+        with torch.inference_mode():
+            return model(batch_tensor.to(device)).cpu().numpy()
+
     if use_tta:
         from PIL import Image
         for i, (path, _) in enumerate(samples):
-            img = preprocess_image(path, crop)
+            img = preprocess_image(path, crop, target_size=target_size, framing_invariant=framing_invariant)
             if img is None:
                 print(f"[skip] unreadable image {path}")
                 continue
@@ -210,8 +231,7 @@ def get_logits(model, samples, device, batch_size=32, crop=False, use_tta=False)
                 tf(Image.fromarray(np.flipud(img_np).copy())),
                 tf(Image.fromarray(np.rot90(img_np, 2).copy()))
             ]
-            with torch.no_grad():
-                out = model(torch.stack(tta_tensors).to(device)).mean(dim=0, keepdim=True).cpu().numpy()
+            out = _infer(torch.stack(tta_tensors)).mean(axis=0, keepdims=True)
             all_logits.append(out)
             kept.append(i)
             if (i + 1) % 50 == 0:
@@ -223,15 +243,14 @@ def get_logits(model, samples, device, batch_size=32, crop=False, use_tta=False)
     def flush():
         if not batch:
             return
-        with torch.no_grad():
-            out = model(torch.stack(batch).to(device)).cpu().numpy()
+        out = _infer(torch.stack(batch))
         all_logits.append(out)
         kept.extend(batch_idx)
         batch.clear()
         batch_idx.clear()
 
     for i, (path, _) in enumerate(samples):
-        img = preprocess_image(path, crop)
+        img = preprocess_image(path, crop, target_size=target_size, framing_invariant=framing_invariant)
         if img is None:
             print(f"[skip] unreadable image {path}")
             continue
@@ -284,30 +303,61 @@ def main():
     ap.add_argument("--model", default="best_retina_model.pth")
     ap.add_argument("--temp", default="temperature.txt")
     ap.add_argument("--out", default="eval_results")
+    ap.add_argument("--backbone", default="auto", help="Backbone (auto, efficientnet_b0, convnext_tiny, efficientnet_b4, swin_t)")
+    ap.add_argument("--size", type=int, default=None, help="Input resolution override (256, 380, 512)")
     ap.add_argument("--crop", action="store_true",
                     help="crop black borders and pad to square before resizing (differs from app.py preprocessing)")
+    ap.add_argument("--framing-invariant", action="store_true",
+                    help="enable framing-invariant FOV cropping + neutral border masking")
+    ap.add_argument("--coral", action="store_true", help="treat model logits as CORAL ordinal outputs")
+    ap.add_argument("--referable-threshold", type=float, default=None,
+                    help="optional P(stage>=2) operating threshold for Referable DR sensitivity")
+    ap.add_argument("--onnx", default=None, help="optional ONNX model path for CPU ORT evaluation")
     ap.add_argument("--tta", action="store_true",
                     help="enable 4-fold Test-Time Augmentation (flips and rotation) for maximum accuracy")
     args = ap.parse_args()
 
     import torch
+    from engine import ordinal_logits_to_probs_np, load_onnx_session
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     os.makedirs(args.out, exist_ok=True)
 
     samples = collect_samples(args.data, args.csv, args.id_col, args.label_col)
     if not samples:
         raise SystemExit("No labelled images found. Check --data / --csv.")
-    print(f"Found {len(samples)} labelled images. Running model on {device} (TTA: {'ON' if args.tta else 'off'})...")
 
-    with open(args.temp) as f:
-        temperature = float(f.read().strip())
-    model = load_model(args.model, device)
-    logits, kept = get_logits(model, samples, device, crop=args.crop, use_tta=args.tta)
+    model = load_model(args.model, device, backbone=args.backbone)
+    meta = getattr(model, "_eval_meta", {})
+    use_ordinal = bool(args.coral or meta.get("use_ordinal", False))
+    target_size = int(args.size if args.size is not None else meta.get("target_size", 256))
+    use_fi = bool(args.framing_invariant or meta.get("framing_invariant", False))
+    use_crop = bool(args.crop or use_fi)
+    ref_thr = args.referable_threshold if args.referable_threshold is not None else meta.get("referable_threshold")
+    ort_session = load_onnx_session(args.onnx) if args.onnx else None
+
+    temperature = float(meta.get("fitted_temperature") or 1.3782)
+    if os.path.exists(args.temp):
+        with open(args.temp) as f:
+            temperature = float(f.read().strip())
+
+    print(
+        f"Found {len(samples)} labelled images. Running {meta.get('backbone', 'efficientnet_b0')}@{target_size} on "
+        f"{'ONNX-CPU' if ort_session else device} (TTA: {'ON' if args.tta else 'off'}, FramingCrop: {'ON' if use_crop else 'off'})..."
+    )
+
+    logits, kept = get_logits(
+        model, samples, device, crop=use_crop, use_tta=args.tta,
+        target_size=target_size, framing_invariant=use_fi, ort_session=ort_session
+    )
     y_true = np.array([samples[i][1] for i in kept])
     paths = [samples[i][0] for i in kept]
 
-    probs_raw = softmax_np(logits, 1.0)
-    probs = softmax_np(logits, temperature)
+    if use_ordinal:
+        probs_raw = ordinal_logits_to_probs_np(logits, 1.0)
+        probs = ordinal_logits_to_probs_np(logits, temperature)
+    else:
+        probs_raw = softmax_np(logits, 1.0)
+        probs = softmax_np(logits, temperature)
     y_pred = probs.argmax(axis=1)
     conf = probs.max(axis=1)
 
@@ -324,14 +374,18 @@ def main():
     nll_raw = negative_log_likelihood(probs_raw, y_true)
     nll_cal = negative_log_likelihood(probs, y_true)
 
-    # Referable DR = stage >= 2 (standard screening threshold)
+    # Referable DR = stage >= 2 (standard screening threshold or calibrated operating threshold)
     ref_true = (y_true >= 2).astype(int)
-    ref_pred = (y_pred >= 2).astype(int)
+    p_ref = probs[:, 2:].sum(axis=1)
+    if ref_thr is not None:
+        ref_pred = ((y_pred >= 2) | (p_ref >= float(ref_thr))).astype(int)
+    else:
+        ref_pred = (y_pred >= 2).astype(int)
     tp = int(((ref_pred == 1) & (ref_true == 1)).sum()); fn = int(((ref_pred == 0) & (ref_true == 1)).sum())
     tn = int(((ref_pred == 0) & (ref_true == 0)).sum()); fp = int(((ref_pred == 1) & (ref_true == 0)).sum())
     ref_sens = tp / (tp + fn) if (tp + fn) else float("nan")
     ref_spec = tn / (tn + fp) if (tn + fp) else float("nan")
-    ref_auc = binary_auc(probs[:, 2:].sum(axis=1), ref_true)
+    ref_auc = binary_auc(p_ref, ref_true)
 
     lines = []
     P = lines.append

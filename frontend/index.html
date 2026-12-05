@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Retina Insight — Explainable Diabetic Retinopathy Screening</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%230b192c'/%3E%3Cpath d='M10 32s8-14 22-14 22 14 22 14-8 14-22 14-22-14-22-14z' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Ccircle cx='32' cy='32' r='8' fill='%2338bdf8'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Clinical Header -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">👁️</div>
+        <div>
+          <div class="brand-title-row">
+            <h1 class="brand-title">Retina Insight</h1>
+            <span class="version-pill">v2.5 Clinical</span>
+          </div>
+          <p class="brand-subtitle">
+            Explainable Diabetic Retinopathy Screening &bull; Grad-CAM++ &amp; ETDRS CSME
+          </p>
+        </div>
+      </div>
+
+      <div class="topbar-controls">
+        <div class="audience-toggle" role="group" aria-label="Dual-mode display">
+          <button id="mode-patient-btn" class="seg-btn" type="button">🖼️ Patient / Field-Worker View</button>
+          <button id="mode-doctor-btn" class="seg-btn active" type="button">👨‍⚕️ Doctor Review View</button>
+        </div>
+
+        <button id="voice-global-btn" class="btn btn-outline btn-sm" type="button" title="Listen to active screening result">
+          🔊 Listen
+        </button>
+
+        <div class="api-status-wrap">
+          <span id="api-status-pill" class="status-pill status-checking">
+            <span class="status-dot"></span> Checking API…
+          </span>
+          <button id="api-config-toggle" class="btn-icon" type="button" title="Configure API URL">⚙️</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Collapsible API Endpoint Config -->
+    <div id="api-config-bar" class="config-bar hidden">
+      <label for="api-base-input">FastAPI Base URL:</label>
+      <input id="api-base-input" type="url" value="http://127.0.0.1:8000" />
+      <button id="api-reconnect-btn" class="btn btn-primary btn-sm" type="button">Reconnect</button>
+      <span class="config-hint">Start backend: <code>uvicorn api:app --port 8000</code></span>
+    </div>
+
+    <!-- Non-Diagnostic Compliance & Active Mode Indicator -->
+    <div class="disclaimer-bar" role="note">
+      <span>⚖️ <strong>Screening Support Only:</strong> Automated screening aid, not a medical diagnosis. All findings require confirmation by a qualified ophthalmologist.</span>
+      <div class="inline-row">
+        <span id="active-mode-badge" class="mode-badge">Mode: Doctor Review</span>
+        <span class="privacy-pill">🔒 Zero-PHI (RAM Only)</span>
+      </div>
+    </div>
+
+    <!-- Shared Audio / Voice Readout Banner -->
+    <div id="voice-banner" class="voice-banner hidden" role="status" aria-live="polite">
+      <div class="voice-banner-left">
+        <span class="voice-pulse"></span>
+        <strong>🔊 Voice Guide:</strong>
+        <span id="voice-text"></span>
+      </div>
+      <button id="voice-stop-btn" class="btn btn-outline btn-sm" type="button">Stop</button>
+    </div>
+
+    <!-- Unified Workflow Tabs -->
+    <nav class="workflow-nav" role="tablist" aria-label="Screening workflows">
+      <button class="nav-tab active" role="tab" aria-selected="true" data-tab="single">
+        1. Single Eye Screening
+      </button>
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="bilateral">
+        2. Bilateral (OD &amp; OS)
+      </button>
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="camp">
+        3. Village Camp Batch
+      </button>
+      <button class="nav-tab" role="tab" aria-selected="false" data-tab="awareness">
+        4. Patient Guide &amp; Benchmarks
+      </button>
+    </nav>
+
+    <!-- =================================================================== -->
+    <!-- TAB 1: SINGLE EYE SCREENING                                         -->
+    <!-- =================================================================== -->
+    <section id="tab-single" class="tab-panel">
+      <div class="panel-grid-setup">
+        <!-- Input & Linked Sample Case -->
+        <div class="card">
+          <div class="card-header">
+            <h2>📥 Eye Photo Input &amp; Sample Case</h2>
+            <span class="muted-label">APTOS / Custom Upload</span>
+          </div>
+
+          <div class="field-group">
+            <label for="single-preset-select">Preloaded Patient Case (Linked Profile):</label>
+            <div class="inline-row">
+              <select id="single-preset-select">
+                <option value="0">Case 1 — Stage 0: Healthy Eye (Lakshmi Devi, 46y)</option>
+                <option value="1">Case 2 — Stage 1: Tiny Dots (Karthik Reddy, 49y)</option>
+                <option value="2">Case 3 — Stage 2: Moderate Spots (Anita Sharma, 52y)</option>
+                <option value="3" selected>Case 4 — Stage 3: Severe Bleeding (Ramesh Kumar, 54y)</option>
+                <option value="4">Case 5 — Stage 4: Proliferative Emergency (Suresh Patel, 61y)</option>
+              </select>
+              <button id="single-run-preset-btn" class="btn btn-primary" type="button">Check Eye</button>
+            </div>
+          </div>
+
+          <div class="dropzone" id="single-dropzone">
+            <input id="single-file-input" type="file" accept="image/png,image/jpeg,image/jpg" hidden />
+            <div class="dropzone-inner">
+              <span class="dropzone-icon">📸</span>
+              <div>
+                <strong>Upload Fundus Photo</strong>
+                <div class="muted-label">Drag &amp; drop PNG/JPG or click to browse</div>
+              </div>
+              <button id="single-browse-btn" class="btn btn-outline btn-sm" type="button">Choose Photo</button>
+            </div>
+          </div>
+
+          <details class="advanced-opts doctor-only-detail" id="single-adv-opts">
+            <summary>⚙️ Model Backbone &amp; Quality Settings</summary>
+            <div class="opts-grid">
+              <div class="field-group">
+                <label for="single-backbone">Architecture</label>
+                <select id="single-backbone">
+                  <option value="efficientnet_b0" selected>EfficientNet-B0 (256px • Calibrated)</option>
+                  <option value="convnext_tiny">ConvNeXt-Tiny (512px)</option>
+                  <option value="efficientnet_b4">EfficientNet-B4 (380px)</option>
+                  <option value="swin_t">Swin-T Transformer (256px)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="single-blur-thresh">Blur Threshold: <strong id="single-blur-val">5.0</strong></label>
+                <input id="single-blur-thresh" type="range" min="1" max="30" step="1" value="5" />
+              </div>
+              <label class="checkbox-row">
+                <input id="single-tta" type="checkbox" checked />
+                <span>4-Fold TTA Invariance</span>
+              </label>
+              <label class="checkbox-row">
+                <input id="single-multiscale" type="checkbox" />
+                <span>Multi-Scale Foveal Crop</span>
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <!-- Ephemeral Linked Patient Profile -->
+        <div class="card">
+          <div class="card-header">
+            <h2>👤 Patient Details (RAM Only)</h2>
+            <span id="single-profile-badge" class="badge badge-info">Linked to Preset</span>
+          </div>
+          <div class="form-grid-2">
+            <div class="field-group">
+              <label for="pt-name">Patient Name</label>
+              <input id="pt-name" type="text" value="Ramesh Kumar" />
+            </div>
+            <div class="field-group">
+              <label for="pt-age">Age (Years)</label>
+              <input id="pt-age" type="number" min="1" max="120" value="54" />
+            </div>
+            <div class="field-group">
+              <label for="pt-gender">Gender</label>
+              <select id="pt-gender">
+                <option value="Male" selected>Male</option>
+                <option value="Female">Female</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label for="pt-duration">Diabetes Years</label>
+              <input id="pt-duration" type="number" min="0" max="60" value="9" />
+            </div>
+            <div class="field-group">
+              <label for="pt-hba1c">HbA1c (%)</label>
+              <input id="pt-hba1c" type="number" min="4.0" max="18.0" step="0.1" value="8.4" />
+            </div>
+            <div class="field-group">
+              <label for="pt-location">City / Village (For Hospital Map)</label>
+              <input id="pt-location" type="text" value="Hyderabad" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Loading Indicator -->
+      <div id="single-loading" class="loading-bar hidden">
+        <span class="spinner"></span> Checking photo clarity, running AI screening, Grad-CAM++, and macular risk…
+      </div>
+
+      <!-- Plain Recapture Instructions Card (Shown on Quality Rejection / HTTP 422) -->
+      <div id="single-quality-alert" class="recapture-card hidden" role="alert">
+        <div class="recapture-top">
+          <div class="recapture-icon">📷</div>
+          <div class="recapture-head">
+            <h3>Blurry or Unclear Photo — Please Take Photo Again</h3>
+            <p id="single-quality-msg"></p>
+          </div>
+          <button id="s-recapture-voice-btn" class="btn btn-outline btn-sm" type="button">🔊 Hear Instructions</button>
+        </div>
+        <div class="recapture-steps">
+          <div class="recapture-step"><span>1️⃣</span><strong>Wipe Camera Lens</strong><small>Clean dust or smudges gently with a soft cloth.</small></div>
+          <div class="recapture-step"><span>2️⃣</span><strong>Dim Room &amp; Look Straight</strong><small>Turn down bright glare and have patient stare at target light.</small></div>
+          <div class="recapture-step"><span>3️⃣</span><strong>Hold Steady &amp; Retake</strong><small>Keep camera still until eye circle is sharp, then upload again.</small></div>
+        </div>
+      </div>
+
+      <!-- SINGLE RESULTS ROOT -->
+      <div id="single-results" class="results-stack hidden">
+
+        <!-- =============================================================== -->
+        <!-- MODE A: PATIENT / FIELD-WORKER VIEW (SIMPLE, VISUAL, VOICE)     -->
+        <!-- =============================================================== -->
+        <div id="s-patient-root" class="mode-stack hidden">
+          <!-- Big Traffic-Light Urgency Banner -->
+          <div id="sp-traffic-bar" class="traffic-banner">
+            <div class="traffic-left">
+              <div class="traffic-lights" aria-hidden="true">
+                <span id="sp-tl-green" class="tl-dot"></span>
+                <span id="sp-tl-yellow" class="tl-dot"></span>
+                <span id="sp-tl-red" class="tl-dot"></span>
+              </div>
+              <div>
+                <div id="sp-banner-title" class="traffic-title"></div>
+                <div id="sp-banner-sub" class="traffic-sub"></div>
+              </div>
+            </div>
+            <div class="inline-row">
+              <button id="sp-voice-btn" class="btn btn-primary btn-sm" type="button">🔊 Listen to Result</button>
+              <div class="traffic-action-card">
+                <span id="sp-action-icon" class="action-emoji">🏥</span>
+                <div>
+                  <div id="sp-action-title" class="action-title"></div>
+                  <div id="sp-action-time" class="action-time"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Healthy Eye vs Patient Eye Visual Comparison + Vision Simulator -->
+          <div class="explorer-grid">
+            <div class="card">
+              <div class="card-header wrap-header">
+                <div>
+                  <h2>👁️ Healthy Eye vs. Patient Eye</h2>
+                  <p class="muted-label">Compare a clean healthy eye with this patient's eye scan (tap pins 1–3)</p>
+                </div>
+                <div class="inline-row">
+                  <button id="sp-show-raw-btn" class="btn btn-outline btn-xs" type="button">Normal Photo</button>
+                  <button id="sp-show-spots-btn" class="btn btn-outline btn-xs active" type="button">Show Problem Spots</button>
+                </div>
+              </div>
+
+              <div class="scan-compare-grid">
+                <div class="ref-eye-box">
+                  <div class="eye-box-label success-text">✓ Healthy Normal Eye 🟢</div>
+                  <div class="eye-viewport">
+                    <img src="../sample_images/stage_0_case_1_ef5155990874.png" alt="Healthy normal eye" />
+                  </div>
+                  <p class="eye-caption">Clean blood vessels, no red spots, clear center vision.</p>
+                </div>
+
+                <div class="patient-eye-box">
+                  <div class="eye-box-label" id="sp-scan-label">🔍 This Patient's Eye</div>
+                  <div class="wipe-viewport">
+                    <img id="sp-patient-img" class="wipe-base-img" alt="Patient eye visual comparison" />
+                    <button type="button" class="lesion-pin pin-red pulse-pin sp-pin" data-pin="1" style="top: 32%; left: 33%;">1</button>
+                    <button type="button" class="lesion-pin pin-amber sp-pin" data-pin="2" style="top: 52%; left: 50%;">2</button>
+                    <button type="button" class="lesion-pin pin-green sp-pin" data-pin="3" style="top: 47%; left: 74%;">3</button>
+                  </div>
+                  <div class="pin-info-card">
+                    <span id="sp-pin-emoji" class="pin-emoji">🩸</span>
+                    <div>
+                      <div id="sp-pin-title" class="pin-title">Pin 1: Leaking Red Blood Spots</div>
+                      <div id="sp-pin-desc" class="pin-desc">Weak blood vessels can leak tiny drops of blood inside the eye.</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card flex-between">
+              <div>
+                <div class="card-header">
+                  <h2>👀 How Your Vision Looks</h2>
+                  <span id="sp-vis-label" class="badge badge-danger">Dark Patches</span>
+                </div>
+                <p class="muted-label" style="margin-bottom: 10px;">
+                  Why treating eye spots early keeps everyday vision clear:
+                </p>
+                <div class="vision-svg-wrap">
+                  <svg viewBox="0 0 320 180" aria-label="Patient vision preview">
+                    <defs>
+                      <filter id="sp-vis-blur"><feGaussianBlur id="sp-vis-blur-std" stdDeviation="1.8" /></filter>
+                      <radialGradient id="sp-scotoma-grad">
+                        <stop offset="0%" stop-color="#09090b" stop-opacity="0.92" />
+                        <stop offset="70%" stop-color="#18181b" stop-opacity="0.65" />
+                        <stop offset="100%" stop-color="#18181b" stop-opacity="0" />
+                      </radialGradient>
+                    </defs>
+                    <g filter="url(#sp-vis-blur)">
+                      <rect width="320" height="110" fill="#38bdf8" />
+                      <circle cx="275" cy="34" r="18" fill="#fde047" />
+                      <rect y="110" width="320" height="70" fill="#4ade80" />
+                      <polygon points="0,180 120,110 200,110 320,180" fill="#94a3b8" />
+                      <rect x="35" y="72" width="58" height="42" fill="#f8fafc" stroke="#334155" stroke-width="2" />
+                      <polygon points="28,72 64,45 100,72" fill="#ef4444" />
+                      <rect x="57" y="90" width="14" height="24" fill="#92400e" />
+                      <rect x="235" y="82" width="10" height="32" fill="#78350f" />
+                      <circle cx="240" cy="70" r="20" fill="#16a34a" />
+                      <circle cx="160" cy="100" r="12" fill="#fed7aa" />
+                      <rect x="148" y="113" width="24" height="30" rx="6" fill="#2563eb" />
+                    </g>
+                    <g id="sp-scotomas"></g>
+                  </svg>
+                </div>
+              </div>
+
+              <div class="risk-meter-grid">
+                <div class="risk-tile"><div class="risk-icon">🩸</div><div id="sp-tile-bleed" class="risk-val">—</div><div class="risk-cap">Eye Spots</div></div>
+                <div class="risk-tile"><div class="risk-icon">💧</div><div id="sp-tile-swell" class="risk-val">—</div><div class="risk-cap">Center Swelling</div></div>
+                <div class="risk-tile"><div class="risk-icon">🕒</div><div id="sp-tile-time" class="risk-val">—</div><div class="risk-cap">Doctor Visit</div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3 Simple Pictorial Next-Step Cards -->
+          <div class="patient-cards-grid">
+            <div class="card patient-step-card">
+              <div class="step-emoji" id="sp-pat-face">😟</div>
+              <h3 id="sp-pat-what">What Was Found</h3>
+              <p id="sp-pat-what-desc"></p>
+            </div>
+            <div class="card patient-step-card">
+              <div class="step-emoji">💊</div>
+              <h3>Control Blood Sugar Daily</h3>
+              <p>Take diabetes medicine on time and control blood pressure to protect your eye vessels.</p>
+            </div>
+            <div class="card patient-step-card">
+              <div class="step-emoji" id="sp-pat-go">🏥</div>
+              <h3 id="sp-pat-when">When to Visit Hospital</h3>
+              <p id="sp-pat-when-desc"></p>
+              <div style="margin-top: 10px;">
+                <a id="sp-maps-link" class="btn btn-primary btn-sm" href="https://www.google.com/maps/search/?api=1&query=eye+hospital+Hyderabad" target="_blank" rel="noopener noreferrer">
+                  🗺️ Find Nearest Eye Hospital
+                </a>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- =============================================================== -->
+        <!-- MODE B: DOCTOR REVIEW VIEW (GRAD-CAM++, CSME, <60% FLAG, SIGN)  -->
+        <!-- =============================================================== -->
+        <div id="s-doctor-root" class="mode-stack">
+          <!-- Clinical Triage & Confidence Banner -->
+          <div id="sd-traffic-bar" class="traffic-banner">
+            <div class="traffic-left">
+              <div class="traffic-lights" aria-hidden="true">
+                <span id="sd-tl-green" class="tl-dot"></span>
+                <span id="sd-tl-yellow" class="tl-dot"></span>
+                <span id="sd-tl-red" class="tl-dot"></span>
+              </div>
+              <div>
+                <div id="sd-banner-title" class="traffic-title"></div>
+                <div id="sd-banner-sub" class="traffic-sub"></div>
+              </div>
+            </div>
+            <div class="traffic-badges">
+              <span id="sd-conf-pill" class="conf-pill"></span>
+              <span id="sd-thresh-pill" class="conf-pill"></span>
+              <span id="sd-csme-pill" class="conf-pill"></span>
+            </div>
+            <div class="traffic-action-card">
+              <span id="sd-action-icon" class="action-emoji">🏥</span>
+              <div>
+                <div id="sd-action-title" class="action-title"></div>
+                <div id="sd-action-time" class="action-time"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Low Confidence (<60%) Mandatory Review Flag -->
+          <div id="sd-low-conf-banner" class="inline-warning hidden" role="alert">
+            ⚠️ <strong>Low Calibrated Confidence (&lt; 60%):</strong> Automated grading confidence is below the clinical safety threshold. Manual dilated examination and senior specialist verification are required before sign-off.
+          </div>
+
+          <!-- Grad-CAM++ & ETDRS CSME Wipe Explorer + Vision Simulator -->
+          <div class="explorer-grid">
+            <div class="card">
+              <div class="card-header wrap-header">
+                <div>
+                  <h2>🔬 Grad-CAM++ &amp; ETDRS Macular Inspector</h2>
+                  <p class="muted-label">Drag wipe slider across Raw Fundus ↔ AI Attribution; tap pins 1–3</p>
+                </div>
+                <div class="inline-row">
+                  <button id="sd-layer-cam-btn" class="btn btn-outline btn-xs active" type="button">Grad-CAM++ Map</button>
+                  <button id="sd-layer-csme-btn" class="btn btn-outline btn-xs" type="button">ETDRS Macula Zones</button>
+                </div>
+              </div>
+
+              <div class="scan-compare-grid">
+                <div class="ref-eye-box">
+                  <div class="eye-box-label success-text">✓ Healthy Reference (Stage 0)</div>
+                  <div class="eye-viewport">
+                    <img src="../sample_images/stage_0_case_1_ef5155990874.png" alt="Healthy reference fundus" />
+                  </div>
+                  <p class="eye-caption">Baseline normotensive / non-DR fundus reference.</p>
+                </div>
+
+                <div class="patient-eye-box">
+                  <div class="wipe-toolbar">
+                    <span class="eye-box-label">🔍 Patient Fundus Wipe</span>
+                    <div class="wipe-slider-wrap">
+                      <label for="sd-wipe-slider">Wipe:</label>
+                      <input id="sd-wipe-slider" type="range" min="0" max="100" value="55" />
+                      <span id="sd-wipe-pct" class="mono-pct">55%</span>
+                    </div>
+                  </div>
+                  <div class="wipe-viewport">
+                    <img id="sd-overlay-img" class="wipe-base-img" alt="Grad-CAM++ or ETDRS overlay" />
+                    <div id="sd-wipe-top" class="wipe-top-layer" style="clip-path: inset(0 45% 0 0);">
+                      <img id="sd-raw-img" alt="Original retinal photograph" />
+                    </div>
+                    <div id="sd-wipe-divider" class="wipe-divider" style="left: 55%;"><span class="wipe-handle">↔</span></div>
+                    <button type="button" class="lesion-pin pin-red pulse-pin sd-pin" data-pin="1" style="top: 32%; left: 33%;">1</button>
+                    <button type="button" class="lesion-pin pin-amber sd-pin" data-pin="2" style="top: 52%; left: 50%;">2</button>
+                    <button type="button" class="lesion-pin pin-green sd-pin" data-pin="3" style="top: 47%; left: 74%;">3</button>
+                    <span class="corner-tag tag-left">Raw Fundus</span>
+                    <span id="sd-right-tag" class="corner-tag tag-right">Grad-CAM++</span>
+                  </div>
+                  <div class="pin-info-card">
+                    <span id="sd-pin-emoji" class="pin-emoji">🩸</span>
+                    <div>
+                      <div id="sd-pin-title" class="pin-title">Pin 1: Microvascular Hemorrhages</div>
+                      <div id="sd-pin-desc" class="pin-desc">Grad-CAM++ localizes microaneurysms, dot/blot hemorrhages, and neovascular tufts.</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 5-Stage Probabilities & ETDRS CSME Quantitative Check -->
+            <div class="card flex-between">
+              <div>
+                <div class="card-header">
+                  <h2>📊 5-Stage Calibrated Probabilities</h2>
+                  <span id="sd-quality-chip" class="muted-label"></span>
+                </div>
+                <div id="sd-prob-bars" class="prob-bars"></div>
+              </div>
+
+              <div class="csme-clinical-box" id="sd-csme-box">
+                <div class="card-header" style="margin-bottom: 6px;">
+                  <h3>🎯 ETDRS CSME &amp; ICO Pathway</h3>
+                  <span id="sd-csme-score-badge" class="badge badge-info"></span>
+                </div>
+                <div id="sd-clinical-details" class="clinical-details"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quick Accept / Override Clinical Sign-Off + White-Labeled PDF & Maps -->
+          <div class="bottom-actions-grid">
+            <div class="card">
+              <div class="card-header">
+                <h2>✍️ Quick Accept / Override Sign-Off &amp; White-Labeled PDF</h2>
+                <span id="sd-signoff-pill" class="badge badge-success">✓ AI Accepted</span>
+              </div>
+
+              <div class="decision-bar" role="group" aria-label="Clinician review decision">
+                <button id="sd-accept-btn" class="decision-btn active-accept" type="button">✅ Accept AI Assessment</button>
+                <button id="sd-override-btn" class="decision-btn" type="button">✏️ Override Stage</button>
+              </div>
+
+              <div id="sd-override-fields" class="form-grid-2 hidden" style="margin-top: 8px;">
+                <div class="field-group">
+                  <label for="sd-override-stage">Clinician Confirmed Stage</label>
+                  <select id="sd-override-stage">
+                    <option value="0">Stage 0: No DR</option>
+                    <option value="1">Stage 1: Mild DR</option>
+                    <option value="2">Stage 2: Moderate DR</option>
+                    <option value="3">Stage 3: Severe DR</option>
+                    <option value="4">Stage 4: Proliferative DR</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="sd-override-note">Override Reason (Logged on PDF)</label>
+                  <input id="sd-override-note" type="text" placeholder="e.g., Hard exudates near fovea" />
+                </div>
+              </div>
+
+              <div class="form-grid-2" style="margin-top: 8px;">
+                <div class="field-group">
+                  <label for="sd-doc-name">Attending Ophthalmologist</label>
+                  <input id="sd-doc-name" type="text" value="Dr. A. Sharma, MD, DNB (Ophthalmology)" />
+                </div>
+                <div class="field-group">
+                  <label for="sd-doc-reg">Medical Council Reg No.</label>
+                  <input id="sd-doc-reg" type="text" value="MCI-RET-2018-9844" />
+                </div>
+              </div>
+
+              <label class="checkbox-row" style="margin: 6px 0 10px;">
+                <input id="sd-certify-chk" type="checkbox" checked />
+                <span>Certify fundus scan, Grad-CAM++, and CSME review with digital seal on white-labeled PDF</span>
+              </label>
+
+              <div class="inline-row">
+                <button id="sd-download-pdf-btn" class="btn btn-primary" type="button">📥 Download White-Labeled PDF Report</button>
+                <span id="sd-pdf-status" class="muted-label"></span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>📍 Google Maps Specialist Referral</h2>
+                <span class="muted-label">Location-Aware Directory</span>
+              </div>
+              <p id="sd-maps-summary" class="muted-label" style="margin-bottom: 10px;"></p>
+              <div class="inline-row" style="margin-bottom: 10px;">
+                <a id="sd-maps-link" class="btn btn-primary btn-sm" href="https://www.google.com/maps/search/?api=1&query=eye+hospital+Hyderabad" target="_blank" rel="noopener noreferrer">
+                  🗺️ Open Nearby Retina Specialists in Google Maps
+                </a>
+              </div>
+              <ul class="hospital-list">
+                <li><strong>L.V. Prasad Eye Institute (LVPEI)</strong> — Hyderabad &bull; +91 40 6810 2020</li>
+                <li><strong>Sarojini Devi Eye Hospital</strong> — Govt. Apex Center, Mehdipatnam &bull; +91 40 2353 8206</li>
+                <li><strong>Sankara Nethralaya / Aravind Eye Care</strong> — National Charitable Retina Centers</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 2: BILATERAL SCREENING (OD & OS)                                -->
+    <!-- =================================================================== -->
+    <section id="tab-bilateral" class="tab-panel hidden">
+      <div class="panel-grid-setup">
+        <div class="card">
+          <div class="card-header">
+            <h2>👁️ Bilateral Screening (Right OD &amp; Left OS)</h2>
+            <span class="muted-label">Governing-Eye Triage</span>
+          </div>
+
+          <div class="field-group">
+            <label for="bi-preset-select">Preloaded Bilateral Case (Linked Profile):</label>
+            <div class="inline-row">
+              <select id="bi-preset-select">
+                <option value="p1">Preset 1 — Bilateral Moderate DR (Anita Sharma, 52y)</option>
+                <option value="p2" selected>Preset 2 — Asymmetric Progression: OD Stage 3 vs OS Stage 1 (Ramesh Kumar, 54y)</option>
+                <option value="p3">Preset 3 — High-Risk Proliferative: OD Stage 4 vs OS Stage 2 (Suresh Patel, 61y)</option>
+                <option value="p4">Preset 4 — Early Unilateral: OD Stage 1 vs OS Stage 0 (Karthik Reddy, 49y)</option>
+                <option value="p5">Preset 5 — Bilateral Healthy Retina (Lakshmi Devi, 46y)</option>
+              </select>
+              <button id="bi-run-preset-btn" class="btn btn-primary" type="button">Check Both Eyes</button>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div class="dropzone compact-dz">
+              <input id="bi-od-input" type="file" accept="image/png,image/jpeg,image/jpg" hidden />
+              <strong id="bi-od-file-lbl">📸 Right Eye (OD)</strong>
+              <button id="bi-od-browse" class="btn btn-outline btn-xs" type="button">Upload OD</button>
+            </div>
+            <div class="dropzone compact-dz">
+              <input id="bi-os-input" type="file" accept="image/png,image/jpeg,image/jpg" hidden />
+              <strong id="bi-os-file-lbl">📸 Left Eye (OS)</strong>
+              <button id="bi-os-browse" class="btn btn-outline btn-xs" type="button">Upload OS</button>
+            </div>
+          </div>
+          <div style="margin-top: 10px;">
+            <button id="bi-run-upload-btn" class="btn btn-outline btn-sm" type="button">Screen Uploaded OD &amp; OS Pair</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>👤 Bilateral Patient Profile (RAM Only)</h2>
+            <span class="badge badge-info">Linked to Preset</span>
+          </div>
+          <div class="form-grid-2">
+            <div class="field-group"><label for="bi-pt-name">Patient Name</label><input id="bi-pt-name" type="text" value="Ramesh Kumar" /></div>
+            <div class="field-group"><label for="bi-pt-age">Age</label><input id="bi-pt-age" type="number" min="1" max="120" value="54" /></div>
+            <div class="field-group">
+              <label for="bi-pt-gender">Gender</label>
+              <select id="bi-pt-gender"><option value="Male" selected>Male</option><option value="Female">Female</option><option value="Other">Other</option></select>
+            </div>
+            <div class="field-group"><label for="bi-pt-dur">Diabetes (Yrs)</label><input id="bi-pt-dur" type="number" min="0" max="60" value="9" /></div>
+            <div class="field-group"><label for="bi-pt-hba1c">HbA1c (%)</label><input id="bi-pt-hba1c" type="number" min="4.0" max="18.0" step="0.1" value="8.4" /></div>
+            <div class="field-group"><label for="bi-pt-loc">Location</label><input id="bi-pt-loc" type="text" value="Hyderabad" /></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="bi-loading" class="loading-bar hidden">
+        <span class="spinner"></span> Running bilateral OD &amp; OS screening and inter-ocular asymmetry correlation…
+      </div>
+
+      <div id="bi-error" class="recapture-card hidden" role="alert">
+        <div class="recapture-top">
+          <div class="recapture-icon">📷</div>
+          <div class="recapture-head">
+            <h3>Bilateral Quality Check Failed — Retake Unclear Scan</h3>
+            <p id="bi-error-msg"></p>
+          </div>
+          <button id="bi-recapture-voice-btn" class="btn btn-outline btn-sm" type="button">🔊 Hear Instructions</button>
+        </div>
+        <div class="recapture-steps">
+          <div class="recapture-step"><span>1️⃣</span><strong>Clean Lens</strong><small>Wipe camera lens before taking both eye photos.</small></div>
+          <div class="recapture-step"><span>2️⃣</span><strong>Steady Focus</strong><small>Dim room lights and keep each eye centered.</small></div>
+          <div class="recapture-step"><span>3️⃣</span><strong>Upload Clear Pair</strong><small>Make sure neither OD nor OS photo is dark or shaky.</small></div>
+        </div>
+      </div>
+
+      <div id="bi-results" class="results-stack hidden">
+        <div id="bi-triage-bar" class="traffic-banner">
+          <div class="traffic-left">
+            <div class="traffic-lights" aria-hidden="true">
+              <span id="b-tl-green" class="tl-dot"></span>
+              <span id="b-tl-yellow" class="tl-dot"></span>
+              <span id="b-tl-red" class="tl-dot"></span>
+            </div>
+            <div>
+              <div id="b-banner-title" class="traffic-title"></div>
+              <div id="b-banner-sub" class="traffic-sub"></div>
+            </div>
+          </div>
+          <div class="traffic-badges" id="bi-doctor-badges">
+            <span id="b-asym-pill" class="conf-pill"></span>
+            <span id="b-conf-alert-pill" class="conf-pill"></span>
+          </div>
+          <div class="inline-row">
+            <button id="bi-voice-btn" class="btn btn-primary btn-sm" type="button">🔊 Listen</button>
+            <div class="traffic-action-card">
+              <span id="b-action-icon" class="action-emoji">🏥</span>
+              <div>
+                <div id="b-action-title" class="action-title"></div>
+                <div id="b-action-time" class="action-time"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="bi-redflag-box" class="inline-danger hidden"></div>
+
+        <!-- Bilateral Eye Comparison Cards -->
+        <div class="bilateral-eyes-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>👉 Right Eye (OD)</h2>
+              <span id="b-od-badge" class="badge"></span>
+            </div>
+            <div class="wipe-toolbar" id="b-od-wipe-bar">
+              <span class="muted-label">Photo ↔ Grad-CAM++</span>
+              <div class="wipe-slider-wrap">
+                <input id="b-od-wipe" type="range" min="0" max="100" value="50" />
+                <span id="b-od-pct" class="mono-pct">50%</span>
+              </div>
+            </div>
+            <div class="wipe-viewport small-wipe">
+              <img id="b-od-cam" class="wipe-base-img" alt="Right eye Grad-CAM++" />
+              <div id="b-od-top" class="wipe-top-layer" style="clip-path: inset(0 50% 0 0);">
+                <img id="b-od-raw" alt="Right eye raw scan" />
+              </div>
+              <div id="b-od-div" class="wipe-divider" style="left: 50%;"><span class="wipe-handle">↔</span></div>
+            </div>
+            <p id="b-od-summary" class="eye-caption" style="margin-top: 8px;"></p>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>👈 Left Eye (OS)</h2>
+              <span id="b-os-badge" class="badge"></span>
+            </div>
+            <div class="wipe-toolbar" id="b-os-wipe-bar">
+              <span class="muted-label">Photo ↔ Grad-CAM++</span>
+              <div class="wipe-slider-wrap">
+                <input id="b-os-wipe" type="range" min="0" max="100" value="50" />
+                <span id="b-os-pct" class="mono-pct">50%</span>
+              </div>
+            </div>
+            <div class="wipe-viewport small-wipe">
+              <img id="b-os-cam" class="wipe-base-img" alt="Left eye Grad-CAM++" />
+              <div id="b-os-top" class="wipe-top-layer" style="clip-path: inset(0 50% 0 0);">
+                <img id="b-os-raw" alt="Left eye raw scan" />
+              </div>
+              <div id="b-os-div" class="wipe-divider" style="left: 50%;"><span class="wipe-handle">↔</span></div>
+            </div>
+            <p id="b-os-summary" class="eye-caption" style="margin-top: 8px;"></p>
+          </div>
+        </div>
+
+        <!-- Patient Bilateral Simple Cards -->
+        <div id="b-patient-cards" class="patient-cards-grid hidden">
+          <div class="card patient-step-card">
+            <div class="step-emoji" id="b-pat-face">😟</div>
+            <h3 id="b-pat-what">Both Eyes Checked</h3>
+            <p id="b-pat-what-desc"></p>
+          </div>
+          <div class="card patient-step-card">
+            <div class="step-emoji">💊</div>
+            <h3>Control Diabetes Daily</h3>
+            <p>Keep blood sugar and blood pressure steady every day to protect both eyes.</p>
+          </div>
+          <div class="card patient-step-card">
+            <div class="step-emoji" id="b-pat-go">🏥</div>
+            <h3 id="b-pat-when">Next Eye Visit</h3>
+            <p id="b-pat-when-desc"></p>
+            <div style="margin-top: 10px;">
+              <a id="bp-maps-link" class="btn btn-primary btn-sm" href="https://www.google.com/maps/search/?api=1&query=eye+hospital+Hyderabad" target="_blank" rel="noopener noreferrer">🗺️ Find Eye Hospital</a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Doctor Bilateral Accept/Override + White-Labeled PDF + Maps -->
+        <div id="b-doctor-bottom" class="bottom-actions-grid">
+          <div class="card">
+            <div class="card-header">
+              <h2>✍️ Accept / Override &amp; Bilateral White-Labeled PDF</h2>
+              <span id="b-signoff-pill" class="badge badge-success">✓ AI Accepted</span>
+            </div>
+            <p id="b-soap-summary" class="clinical-text-box" style="margin-bottom: 10px;"></p>
+
+            <div class="decision-bar">
+              <button id="b-accept-btn" class="decision-btn active-accept" type="button">✅ Accept Bilateral Assessment</button>
+              <button id="b-override-btn" class="decision-btn" type="button">✏️ Override Overall Stage</button>
+            </div>
+            <div id="b-override-fields" class="form-grid-2 hidden" style="margin-top: 8px;">
+              <div class="field-group">
+                <label for="b-override-stage">Confirmed Overall Stage</label>
+                <select id="b-override-stage">
+                  <option value="0">Stage 0: No DR</option>
+                  <option value="1">Stage 1: Mild DR</option>
+                  <option value="2">Stage 2: Moderate DR</option>
+                  <option value="3">Stage 3: Severe DR</option>
+                  <option value="4">Stage 4: Proliferative DR</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label for="b-override-note">Clinical Note</label>
+                <input id="b-override-note" type="text" placeholder="e.g., OD OCT recommended" />
+              </div>
+            </div>
+            <div class="form-grid-2" style="margin-top: 8px;">
+              <div class="field-group"><label for="b-doc-name">Attending Physician</label><input id="b-doc-name" type="text" value="Dr. A. Sharma, MD, DNB (Ophthalmology)" /></div>
+              <div class="field-group"><label for="b-doc-reg">Reg No.</label><input id="b-doc-reg" type="text" value="MCI-RET-2018-9844" /></div>
+            </div>
+            <label class="checkbox-row" style="margin: 6px 0 10px;">
+              <input id="b-certify-chk" type="checkbox" checked />
+              <span>Certify bilateral OD/OS report with digital seal on white-labeled PDF</span>
+            </label>
+            <div class="inline-row">
+              <button id="b-download-pdf-btn" class="btn btn-primary" type="button">📥 Download Bilateral PDF Report</button>
+              <span id="b-pdf-status" class="muted-label"></span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>🗺️ Nearby Retina Hospital</h2>
+              <span class="muted-label">Google Maps Lookup</span>
+            </div>
+            <p id="b-maps-summary" class="muted-label" style="margin-bottom: 10px;"></p>
+            <a id="b-maps-link" class="btn btn-primary btn-sm" href="https://www.google.com/maps/search/?api=1&query=eye+hospital+Hyderabad" target="_blank" rel="noopener noreferrer">
+              🗺️ Open Nearby Retina Specialists in Google Maps
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 3: VILLAGE CAMP BATCH TRIAGE                                    -->
+    <!-- =================================================================== -->
+    <section id="tab-camp" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header wrap-header">
+          <div>
+            <h2>⛺ Community Screening Camp Batch Triage</h2>
+            <p class="muted-label">Pictorial field-worker guidance + bulk camp triage register &amp; ZIP export</p>
+          </div>
+          <div class="inline-row">
+            <button id="camp-load-sample-btn" class="btn btn-primary" type="button">📚 Run 15-Case Camp Sample Batch</button>
+            <input id="camp-files-input" type="file" accept="image/png,image/jpeg,image/jpg" multiple hidden />
+            <button id="camp-browse-btn" class="btn btn-outline" type="button">📤 Upload Bulk Scans</button>
+          </div>
+        </div>
+
+        <div class="form-grid-3" style="margin-top: 12px;">
+          <div class="field-group"><label for="camp-name">Camp / Facility Name</label><input id="camp-name" type="text" value="Community Vision Screening Camp #4" /></div>
+          <div class="field-group"><label for="camp-officer">Screening Officer</label><input id="camp-officer" type="text" value="Dr. A. Rao / Field Lead" /></div>
+          <div class="field-group"><label for="camp-loc">District / Location</label><input id="camp-loc" type="text" value="Hyderabad Rural / Medchal" /></div>
+        </div>
+      </div>
+
+      <div id="camp-loading" class="loading-bar hidden">
+        <span class="spinner"></span> Screening camp batch via FastAPI /api/v1/screen-batch…
+      </div>
+
+      <div id="camp-results" class="results-stack hidden">
+        <div class="kpi-6-grid" id="camp-kpis"></div>
+
+        <div class="camp-layout-grid">
+          <div class="card camp-phone-card">
+            <div class="card-header">
+              <h3>📱 Field-Worker Patient Card</h3>
+              <button id="camp-voice-btn" class="btn btn-outline btn-xs" type="button">🔊 Voice Explain</button>
+            </div>
+            <div class="camp-steps-bar">
+              <div>📸<br />1. Photo</div>
+              <div id="c3-step-q">✅<br />2. Clear</div>
+              <div id="c3-step-r">🔴<br />3. Check</div>
+              <div>🏥<br />4. Action</div>
+            </div>
+            <div class="camp-eyes-pair">
+              <div>
+                <div class="eye-box-label success-text">✓ Normal Eye</div>
+                <img src="../sample_images/stage_0_case_1_ef5155990874.png" alt="Normal reference eye" class="camp-thumb-lg" />
+              </div>
+              <div>
+                <div class="eye-box-label" id="c3-cur-lbl">Patient Scan</div>
+                <img id="c3-cur-img" alt="Selected camp patient scan" class="camp-thumb-lg" />
+              </div>
+            </div>
+            <div id="c3-outcome-box" class="camp-outcome-box">
+              <span id="c3-outcome-icon" class="action-emoji">🏥</span>
+              <div>
+                <div id="c3-outcome-title" class="action-title">Select any camp patient</div>
+                <div id="c3-outcome-desc" class="action-time">Tap a patient row to view pictorial guidance.</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header wrap-header">
+              <div>
+                <h3>📋 Camp Triage Register</h3>
+                <span class="muted-label">Tap any patient row to load the field-worker card</span>
+              </div>
+              <button id="camp-zip-btn" class="btn btn-primary btn-sm" type="button">📦 Download Complete Camp ZIP</button>
+            </div>
+
+            <div class="inline-row wrap-row" style="margin-bottom: 10px;">
+              <div class="filter-pills" id="camp-filter-pills">
+                <button class="pill-btn active" data-filter="all" type="button">All</button>
+                <button class="pill-btn" data-filter="referable" type="button">Referable DR</button>
+                <button class="pill-btn" data-filter="urgent" type="button">Urgent (Stage 3–4)</button>
+                <button class="pill-btn" data-filter="rejected" type="button">Quality Rejected</button>
+              </div>
+              <input id="camp-search" type="search" placeholder="Search Scan ID, stage, filename…" class="search-input" />
+            </div>
+
+            <div class="table-scroll">
+              <table class="camp-table">
+                <thead>
+                  <tr>
+                    <th>Scan ID</th>
+                    <th>Filename</th>
+                    <th>Quality</th>
+                    <th>DR Stage</th>
+                    <th>Conf.</th>
+                    <th>CSME</th>
+                    <th>Timeline</th>
+                  </tr>
+                </thead>
+                <tbody id="camp-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =================================================================== -->
+    <!-- TAB 4: PATIENT AWARENESS & VALIDATED BENCHMARKS                     -->
+    <!-- =================================================================== -->
+    <section id="tab-awareness" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-header wrap-header">
+          <div>
+            <h2>💡 How Diabetes Affects Your Eye &amp; Vision</h2>
+            <p class="muted-label">Tap any stage to see the eye scan, traffic-light status, and vision preview</p>
+          </div>
+          <button id="c4-voice-btn" class="btn btn-primary btn-sm" type="button">🔊 Listen to Stage Story</button>
+        </div>
+
+        <div class="stage-pills-row" id="c4-stage-pills">
+          <button class="pill-btn" data-stage="0" type="button">🟢 0: Healthy</button>
+          <button class="pill-btn" data-stage="1" type="button">🟡 1: Tiny Dots</button>
+          <button class="pill-btn" data-stage="2" type="button">🟡 2: Spots</button>
+          <button class="pill-btn active" data-stage="3" type="button">🔴 3: Bleeding</button>
+          <button class="pill-btn" data-stage="4" type="button">🔴 4: Severe</button>
+        </div>
+
+        <div class="awareness-3col">
+          <div class="awareness-tile">
+            <div class="eye-box-label">1. Inside Eye</div>
+            <img id="c4-raw-img" alt="Fundus stage example" class="awareness-img" />
+            <div id="c4-raw-cap" class="eye-caption"></div>
+          </div>
+          <div class="awareness-tile">
+            <div class="eye-box-label">2. Urgency Level</div>
+            <div id="c4-risk-card" class="awareness-risk-box"></div>
+            <div class="eye-caption">Color-coded referral speed protects sight</div>
+          </div>
+          <div class="awareness-tile">
+            <div class="eye-box-label">3. How You See</div>
+            <div class="vision-svg-wrap compact-svg">
+              <svg viewBox="0 0 160 160" aria-label="Stage vision preview">
+                <defs><filter id="c4-blur-filter"><feGaussianBlur id="c4-blur-std" stdDeviation="1.8" /></filter></defs>
+                <g filter="url(#c4-blur-filter)">
+                  <rect width="160" height="95" fill="#38bdf8" />
+                  <rect y="95" width="160" height="65" fill="#4ade80" />
+                  <circle cx="130" cy="30" r="14" fill="#fde047" />
+                  <rect x="20" y="62" width="42" height="35" fill="#f8fafc" />
+                  <polygon points="15,62 41,40 67,62" fill="#ef4444" />
+                  <circle cx="95" cy="86" r="10" fill="#fed7aa" />
+                  <rect x="85" y="96" width="20" height="26" rx="4" fill="#2563eb" />
+                </g>
+                <g id="c4-scotomas"></g>
+              </svg>
+            </div>
+            <div id="c4-vis-cap" class="eye-caption"></div>
+          </div>
+        </div>
+
+        <div id="c4-summary-bar" class="c4-summary-bar"></div>
+      </div>
+
+      <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+          <h2>📈 Live Model Benchmarks &amp; Calibration</h2>
+          <span class="muted-label">GET /api/v1/benchmarks</span>
+        </div>
+        <div id="benchmarks-grid" class="kpi-6-grid">
+          <div class="kpi-card"><div class="kpi-label">APTOS Held-Out (15-Ep)</div><div class="kpi-val">0.8752 QWK</div><div class="kpi-sub">AUC 0.9821 • 95.64% ±1</div></div>
+          <div class="kpi-card"><div class="kpi-label">Calibration ECE</div><div class="kpi-val">6.20%</div><div class="kpi-sub">Temperature Scaling</div></div>
+          <div class="kpi-card"><div class="kpi-label">Local Sample Check</div><div class="kpi-val">100% (25/25)</div><div class="kpi-sub">4-Fold TTA Verified</div></div>
+          <div class="kpi-card"><div class="kpi-label">External IDRiD OOD</div><div class="kpi-val" id="bm-idrid-auc">0.88 AUC</div><div class="kpi-sub">103 Unseen Scans</div></div>
+          <div class="kpi-card"><div class="kpi-label">Production Temp (T)</div><div class="kpi-val" id="bm-temp">1.3782</div><div class="kpi-sub">Loaded from API</div></div>
+          <div class="kpi-card"><div class="kpi-label">Manual Review Gate</div><div class="kpi-val" id="bm-thresh">60.0%</div><div class="kpi-sub">Low-Confidence Alert</div></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

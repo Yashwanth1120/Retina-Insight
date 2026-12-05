@@ -256,3 +256,169 @@ def test_load_inference_system_fallback():
     assert model is not None
     assert cam is not None
     assert temp > 0
+
+
+def test_gatekeeper_structured_error_codes(sample_stage_images):
+    """Verifies upgraded Input Gatekeeper returns canonical error codes (ok, blur, dark, glare, not_an_eye)."""
+    from engine import evaluate_gatekeeper, GATEKEEPER_ERROR_CODES
+
+    valid_bgr = sample_stage_images[0]["bgr"]
+    gk_ok = evaluate_gatekeeper(valid_bgr)
+    assert gk_ok["is_valid"] is True
+    assert gk_ok["error_code"] == "ok"
+    assert gk_ok["fov_coverage"] > 0.4
+    assert gk_ok["fundus_score"] > 0.5
+
+    base_sq = cv2.resize(sample_stage_images[2]["bgr"], (512, 512))
+
+    # 1. Blur
+    blur_img = cv2.GaussianBlur(base_sq, (45, 45), 18)
+    gk_blur = evaluate_gatekeeper(blur_img)
+    assert gk_blur["is_valid"] is False
+    assert gk_blur["error_code"] == "blur"
+    assert gk_blur["recapture_guidance"]
+
+    # 2. Dark
+    dark_img = (base_sq * 0.12).astype(np.uint8)
+    gk_dark = evaluate_gatekeeper(dark_img)
+    assert gk_dark["is_valid"] is False
+    assert gk_dark["error_code"] == "dark"
+
+    # 3. Glare
+    glare_img = base_sq.copy()
+    cv2.circle(glare_img, (256, 256), 160, (255, 255, 255), -1)
+    gk_glare = evaluate_gatekeeper(glare_img)
+    assert gk_glare["is_valid"] is False
+    assert gk_glare["error_code"] == "glare"
+
+    # 4. Non-eye (blank, noise, orange wall, white doc, blue sky, clipped FOV)
+    rng = np.random.default_rng(7)
+    clipped = np.zeros((512, 512, 3), dtype=np.uint8)
+    clipped[:, :85] = base_sq[:, 200:285]
+    non_eyes = [
+        np.zeros((512, 512, 3), dtype=np.uint8),
+        rng.integers(0, 255, (512, 512, 3), dtype=np.uint8),
+        np.full((512, 512, 3), (30, 110, 210), dtype=np.uint8),
+        np.full((512, 512, 3), (220, 150, 70), dtype=np.uint8),
+        np.full((512, 512, 3), 245, dtype=np.uint8),
+        clipped,
+    ]
+    for bad_img in non_eyes:
+        gk_bad = evaluate_gatekeeper(bad_img)
+        assert gk_bad["is_valid"] is False
+        assert gk_bad["error_code"] == "not_an_eye"
+        assert gk_bad["error_code"] in GATEKEEPER_ERROR_CODES
+
+
+def test_framing_invariant_crop_and_ben_graham(sample_stage_images):
+    """Verifies framing-invariant FOV cropping normalizes wide letterboxed camera frames."""
+    from engine import crop_fundus_fov, fast_ben_graham
+
+    base = cv2.resize(sample_stage_images[1]["bgr"], (400, 400))
+    wide_letterbox = np.zeros((400, 900, 3), dtype=np.uint8)
+    wide_letterbox[:, 250:650] = base
+
+    cropped = crop_fundus_fov(wide_letterbox, mask_exterior=True)
+    assert cropped.shape[0] == cropped.shape[1]
+    assert cropped.shape[0] <= 405
+
+    enhanced = fast_ben_graham(wide_letterbox, target_size=256, framing_invariant=True)
+    assert enhanced.shape == (256, 256, 3)
+
+
+def test_coral_ordinal_probs_and_referable_threshold():
+    """Verifies CORAL ordinal probability conversion and sensitivity-calibrated RDR threshold."""
+    from engine import ordinal_logits_to_probs_np, compute_referable_dr
+
+    logits = np.array([[4.0, 2.0, -1.0, -4.0]], dtype=np.float32)
+    probs = ordinal_logits_to_probs_np(logits, temp=1.0)
+    assert probs.shape == (1, 5)
+    assert np.isclose(probs.sum(), 1.0, atol=1e-5)
+
+    # Borderline Stage 1 argmax where P(stage>=2) = 0.35 triggers calibrated threshold 0.30
+    borderline = np.array([0.20, 0.45, 0.25, 0.08, 0.02], dtype=np.float32)
+    assert compute_referable_dr(borderline, pred_class=1, referable_threshold=None) is False
+    assert compute_referable_dr(borderline, pred_class=1, referable_threshold=0.30) is True
+
+
+def test_fast_no_cam_and_ort_path(loaded_system, sample_stage_images):
+    """Verifies compute_cam=False skips Grad-CAM++ and ORT session wrapper executes cleanly."""
+    from engine import ORT_AVAILABLE, load_onnx_session
+
+    assert ORT_AVAILABLE is True
+    assert load_onnx_session("nonexistent_model.onnx") is None
+
+    model = loaded_system["model"]
+    grad_cam = loaded_system["grad_cam"]
+    device = loaded_system["device"]
+    temp = loaded_system["temperature"]
+    img_bgr = sample_stage_images[2]["bgr"]
+
+    _, probs_cam, pred_cam, hm_cam = run_inference_engine(
+        model, grad_cam, device, img_bgr, temp=temp, use_tta=True, compute_cam=True
+    )
+    _, probs_fast, pred_fast, hm_fast = run_inference_engine(
+        model, grad_cam, device, img_bgr, temp=temp, use_tta=True, compute_cam=False
+    )
+    assert pred_fast == pred_cam == 2
+    assert np.allclose(probs_fast, probs_cam, atol=1e-4)
+    assert np.all(hm_fast == 0.0) and hm_cam.max() > 0.0
+
+    class _DummyInput:
+        name = "input"
+
+    class _DummyOrtSession:
+        def get_inputs(self):
+            return [_DummyInput()]
+
+        def run(self, _, feed):
+            batch = feed["input"]
+            logits = np.zeros((batch.shape[0], 5), dtype=np.float32)
+            logits[:, 3] = 5.0
+            return [logits]
+
+    _, probs_ort, pred_ort, _ = run_inference_engine(
+        model, grad_cam, device, img_bgr, temp=temp, use_tta=True,
+        compute_cam=False, ort_session=_DummyOrtSession()
+    )
+    assert pred_ort == 3
+    assert probs_ort[3] > 0.8
+
+
+def test_zero_phi_scrubbing():
+    """Verifies patient name and location are stripped before any external LLM prompt."""
+    from engine import _scrub_phi_for_llm
+
+    scrubbed = _scrub_phi_for_llm({
+        "name": "Sensitive Patient Name",
+        "location": "Private Clinic Address",
+        "age": 54,
+        "duration": 9,
+        "hba1c": 8.4,
+    })
+    assert "name" not in scrubbed
+    assert "location" not in scrubbed
+    assert scrubbed == {"age": 54, "duration": 9, "hba1c": 8.4}
+
+
+def test_stage0_non_referable_and_stage1_alignment(loaded_system, sample_stage_images):
+    """Verifies healthy Stage 0 scans are not false-flagged as Referable DR and Stage 1 matches TTA."""
+    from engine import compute_referable_dr
+
+    model = loaded_system["model"]
+    grad_cam = loaded_system["grad_cam"]
+    device = loaded_system["device"]
+    temp = loaded_system["temperature"]
+
+    _, probs0, pred0, hm0 = run_inference_engine(
+        model, grad_cam, device, sample_stage_images[0]["bgr"], temp=temp, use_tta=True
+    )
+    csme0 = detect_macular_edema_risk(sample_stage_images[0]["bgr"], heatmap=hm0, dr_stage=pred0)
+    assert pred0 == 0
+    assert compute_referable_dr(probs0, pred0, csme_key=csme0["key"]) is False
+
+    _, probs1, pred1, _ = run_inference_engine(
+        model, grad_cam, device, sample_stage_images[1]["bgr"], temp=temp, use_tta=True
+    )
+    assert pred1 == 1
+    assert probs1[1] > 0.5

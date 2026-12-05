@@ -175,3 +175,135 @@ def test_export_pdf_with_clinician_signoff_endpoint(client, sample_stage_images)
     assert response.headers["content-type"] == "application/pdf"
     assert response.content.startswith(b"%PDF")
     assert len(response.content) > 5000
+
+
+def test_api_zero_phi_headers_and_health_onnx(client):
+    """Verifies zero-PHI cache/security headers and ONNX Runtime status on /health."""
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert "no-store" in resp.headers.get("cache-control", "")
+    assert resp.headers.get("x-content-type-options") == "nosniff"
+    assert resp.headers.get("x-phi-persistence") == "zero-persistence"
+    data = resp.json()
+    assert data["zero_phi_mode"] is True
+    assert data["onnx_runtime_available"] is True
+
+
+def test_screen_gatekeeper_422_structured_codes(client, sample_stage_images):
+    """Verifies /api/v1/screen returns HTTP 422 with structured recapture error_code for blur/dark/glare/not_an_eye."""
+    import cv2
+    import numpy as np
+
+    base_sq = cv2.resize(sample_stage_images[2]["bgr"], (512, 512))
+
+    def _to_png(arr):
+        ok, buf = cv2.imencode(".png", arr)
+        assert ok
+        return buf.tobytes()
+
+    glare_img = base_sq.copy()
+    cv2.circle(glare_img, (256, 256), 160, (255, 255, 255), -1)
+
+    cases = [
+        ("blur", cv2.GaussianBlur(base_sq, (45, 45), 18)),
+        ("dark", (base_sq * 0.12).astype(np.uint8)),
+        ("glare", glare_img),
+        ("not_an_eye", np.full((512, 512, 3), (30, 110, 210), dtype=np.uint8)),
+    ]
+    for expected_code, img_arr in cases:
+        resp = client.post(
+            "/api/v1/screen",
+            files={"file": (f"{expected_code}.png", _to_png(img_arr), "image/png")},
+        )
+        assert resp.status_code == 422
+        assert resp.headers.get("x-gatekeeper-error-code") == expected_code
+        body = resp.json()
+        assert body["error_code"] == expected_code
+        assert isinstance(body["detail"], str) and expected_code in body["detail"]
+        assert body["recapture_guidance"]
+
+
+def test_screen_fast_no_overlay_mode(client, sample_stage_images):
+    """Verifies fast inference path when include_overlay=false & include_csme=false."""
+    sample = sample_stage_images[0]
+    resp = client.post(
+        "/api/v1/screen?include_overlay=false&include_csme=false&use_tta=true",
+        files={"file": (sample["filename"], sample["bytes"], "image/png")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["cam_overlay_base64"] is None
+    assert body["csme_annotated_base64"] is None
+    assert body["quality"]["error_code"] == "ok"
+    assert body["inference_ms"] > 0
+    assert 0.0 <= body["referable_probability_pct"] <= 100.0
+
+
+def test_screen_batch_mixed_valid_and_rejected(client, sample_stage_images):
+    """Verifies batch triage captures structured error_code on rejected scans alongside valid ones."""
+    import cv2
+    import numpy as np
+
+    base_sq = cv2.resize(sample_stage_images[2]["bgr"], (512, 512))
+    _, blur_buf = cv2.imencode(".png", cv2.GaussianBlur(base_sq, (45, 45), 18))
+    _, wall_buf = cv2.imencode(".png", np.full((512, 512, 3), (30, 110, 210), dtype=np.uint8))
+
+    files = [
+        ("files", (sample_stage_images[0]["filename"], sample_stage_images[0]["bytes"], "image/png")),
+        ("files", ("blurry.png", blur_buf.tobytes(), "image/png")),
+        ("files", ("wall.png", wall_buf.tobytes(), "image/png")),
+    ]
+    resp = client.post("/api/v1/screen-batch", files=files)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_scanned"] == 3
+    assert data["quality_passed"] == 1
+    assert data["quality_rejected"] == 2
+    codes = [rec["error_code"] for rec in data["manifest"]]
+    assert codes == ["ok", "blur", "not_an_eye"]
+
+
+def test_screen_empty_upload_400(client):
+    """Verifies empty 0-byte upload returns HTTP 400."""
+    resp = client.post("/api/v1/screen", files={"file": ("empty.png", b"", "image/png")})
+    assert resp.status_code == 400
+
+
+def test_stage0_non_referable_override_pdf_and_ui_mount(client, sample_stage_images):
+    """Verifies healthy Stage 0 screening is non-referable, override PDF fields work, and /ui mounts cleanly."""
+    s0 = sample_stage_images[0]
+    r_screen = client.post(
+        "/api/v1/screen?include_overlay=true&include_csme=true",
+        files={"file": (s0["filename"], s0["bytes"], "image/png")},
+    )
+    assert r_screen.status_code == 200
+    body = r_screen.json()
+    assert body["predicted_stage"] == 0
+    assert body["referable_dr"] is False
+
+    r_pdf = client.post(
+        "/api/v1/report/pdf",
+        files={"file": (s0["filename"], s0["bytes"], "image/png")},
+        data={
+            "patient_name": "Lakshmi Devi",
+            "age": 46,
+            "gender": "Female",
+            "duration_years": 3,
+            "hba1c": 6.5,
+            "location": "Hyderabad",
+            "clinician_name": "Dr. Priya Nair [Override: Stage 1: Mild DR]",
+            "clinician_reg_no": "MCI-RET-2018-9844",
+            "override_stage": 1,
+            "override_reason": "Subtle dot hemorrhage noted on slit-lamp exam",
+        },
+    )
+    assert r_pdf.status_code == 200
+    assert r_pdf.content.startswith(b"%PDF")
+
+    r_ui = client.get("/ui/")
+    assert r_ui.status_code == 200
+    assert "Retina Insight" in r_ui.text
+
+    r_js = client.get("/ui/app.js")
+    assert r_js.status_code == 200
+    assert "javascript" in r_js.headers.get("content-type", "")
