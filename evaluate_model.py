@@ -389,7 +389,7 @@ def main():
 
     lines = []
     P = lines.append
-    P(f"Images evaluated: {len(y_true)}   (temperature T = {temperature:.4f})   TTA: {'ON' if args.tta else 'off'}   Border crop: {'ON' if args.crop else 'off (same as app.py)'}")
+    P(f"Images evaluated: {len(y_true)}   (temperature T = {temperature:.4f})   TTA: {'ON' if args.tta else 'off'}   Border crop: {'ON' if use_crop else 'off (same as app.py)'}")
     P(f"Accuracy: {acc*100:.2f}%   Within +/-1 stage: {adjacent*100:.2f}%   Mean abs. stage error: {mae:.3f}")
     P(f"Quadratic weighted kappa (QWK): {qwk:.4f}")
     P(f"Over-graded (pred > true): {over}   Under-graded (pred < true): {under}")

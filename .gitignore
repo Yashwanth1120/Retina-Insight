@@ -11,3 +11,7 @@ test_images/
 eval_*/
 .pytest_cache/
 Major project documents/
+ablation_results/
+ablation_*/
+Kaggle Notebook Editor.html
+Kaggle Notebook Editor_files/

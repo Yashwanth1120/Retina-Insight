@@ -45,6 +45,11 @@ def crop_fundus_fov(img_bgr, thresh=15, min_frac=0.02, mask_exterior=True):
     """
     if img_bgr is None or img_bgr.size == 0:
         return img_bgr
+    h0, w0 = img_bgr.shape[:2]
+    # Downscale oversized multi-megapixel scans first for fast FOV detection
+    if max(h0, w0) > 1024:
+        scale = 1024.0 / float(max(h0, w0))
+        img_bgr = cv2.resize(img_bgr, (max(1, int(w0 * scale)), max(1, int(h0 * scale))), interpolation=cv2.INTER_AREA)
     max_ch = img_bgr.max(axis=2)
     mask = max_ch > thresh
     rows = np.where(mask.mean(axis=1) > min_frac)[0]
@@ -66,12 +71,14 @@ def crop_fundus_fov(img_bgr, thresh=15, min_frac=0.02, mask_exterior=True):
     return squared
 
 
-def fast_ben_graham(img_bgr, target_size=512, framing_invariant=True):
+def fast_ben_graham(img_bgr, target_size=512, framing_invariant=True, simulate_shift=False):
     """Standardized Ben Graham local contrast enhancement with optional framing-invariant FOV crop."""
     if framing_invariant:
         img_bgr = crop_fundus_fov(img_bgr, mask_exterior=True)
     interp = cv2.INTER_AREA if max(img_bgr.shape[:2]) > target_size else cv2.INTER_LINEAR
     img_resized = cv2.resize(img_bgr, (target_size, target_size), interpolation=interp)
+    if simulate_shift:
+        img_resized = simulate_portable_camera_shift(img_resized)
     sigma = max(5, int(10 * (target_size / 256.0)))
     blurred = cv2.GaussianBlur(img_resized, (0, 0), sigma)
     enhanced = cv2.addWeighted(img_resized, 4, blurred, -4, 128)
@@ -82,7 +89,7 @@ def fast_ben_graham(img_bgr, target_size=512, framing_invariant=True):
 
 
 def simulate_portable_camera_shift(img_bgr):
-    """Lightweight on-the-fly camera domain-shift perturbation (exposure/gamma, mild defocus, vignette)."""
+    """Lightweight on-the-fly camera domain-shift perturbation on target-sized image."""
     out = img_bgr.astype(np.float32)
     # Gamma / sensor response shift
     if np.random.rand() < 0.6:
@@ -100,43 +107,111 @@ def simulate_portable_camera_shift(img_bgr):
     return out_u8
 
 
+def prepare_image_cache(df, img_dir, cache_dir, cache_size=768, framing_invariant=True):
+    """
+    One-time pre-crop & downscale cache into /tmp so 20-epoch training never repeatedly decodes
+    multi-megapixel PNGs. Reused across ConvNeXt-512, EfficientNet-B4-380, and EfficientNet-B0-256.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    os.makedirs(cache_dir, exist_ok=True)
+    done_flag = os.path.join(cache_dir, "_cache_complete.ok")
+    if os.path.exists(done_flag):
+        print(f"[+] Reusing existing pre-cropped image cache: {cache_dir}", flush=True)
+        return cache_dir
+
+    ids = [str(x).strip() for x in df["id_code"].tolist()]
+    t0 = time.time()
+    print(f"[*] Building one-time {cache_size}px FOV cache for {len(ids)} images in {cache_dir}...", flush=True)
+
+    def _process_one(img_id):
+        out_path = os.path.join(cache_dir, f"{os.path.splitext(img_id)[0]}.jpg")
+        if os.path.exists(out_path):
+            return
+        src_path = None
+        for ext in ['', '.png', '.jpg', '.jpeg']:
+            p = os.path.join(img_dir, f"{img_id}{ext}")
+            if os.path.exists(p):
+                src_path = p
+                break
+        if src_path is None:
+            return
+        bgr = cv2.imread(src_path)
+        if bgr is None:
+            return
+        if framing_invariant:
+            bgr = crop_fundus_fov(bgr, mask_exterior=True)
+        interp = cv2.INTER_AREA if max(bgr.shape[:2]) > cache_size else cv2.INTER_LINEAR
+        resized = cv2.resize(bgr, (cache_size, cache_size), interpolation=interp)
+        cv2.imwrite(out_path, resized, [cv2.IMWRITE_JPEG_QUALITY, 96])
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        for i, _ in enumerate(ex.map(_process_one, ids), 1):
+            if i % 500 == 0 or i == len(ids):
+                print(f"    cached {i}/{len(ids)} ({time.time() - t0:.1f}s)", flush=True)
+
+    with open(done_flag, "w", encoding="utf-8") as f:
+        f.write(str(len(ids)))
+    return cache_dir
+
+
+def _worker_init_fn(_worker_id):
+    """Prevent OpenCV OpenMP thread oversubscription inside PyTorch DataLoader workers."""
+    cv2.setNumThreads(0)
+
+
 # ----------------- DATASET & MULTI-COHORT INGESTION -----------------
 class AdvancedRetinaDataset(Dataset):
     """High-resolution dataset supporting multi-cohort image formats and framing-invariant cropping."""
-    def __init__(self, df, img_dir, target_size=512, transform=None, framing_invariant=True, simulate_camera_shift=False):
+    def __init__(self, df, img_dir, target_size=512, transform=None, framing_invariant=True, simulate_camera_shift=False, cache_dir=None):
         self.df = df.reset_index(drop=True)
         self.img_dir = img_dir
         self.target_size = target_size
         self.transform = transform
         self.framing_invariant = framing_invariant
         self.simulate_camera_shift = simulate_camera_shift
+        self.cache_dir = cache_dir
 
     def __len__(self):
         return len(self.df)
 
     def __getitem__(self, idx):
         row = self.df.iloc[idx]
-        img_id = str(row['id_code'])
+        img_id = str(row['id_code']).strip()
 
-        img_path = None
-        for ext in ['', '.png', '.jpg', '.jpeg']:
-            p = os.path.join(self.img_dir, f"{img_id}{ext}")
-            if os.path.exists(p):
-                img_path = p
-                break
+        img_bgr = None
+        if self.cache_dir:
+            cached_p = os.path.join(self.cache_dir, f"{os.path.splitext(img_id)[0]}.jpg")
+            if os.path.exists(cached_p):
+                img_bgr = cv2.imread(cached_p)
 
-        if img_path and os.path.exists(img_path):
-            img_bgr = cv2.imread(img_path)
-        else:
-            img_bgr = np.zeros((self.target_size, self.target_size, 3), dtype=np.uint8)
+        if img_bgr is None:
+            img_path = None
+            for ext in ['', '.png', '.jpg', '.jpeg']:
+                p = os.path.join(self.img_dir, f"{img_id}{ext}")
+                if os.path.exists(p):
+                    img_path = p
+                    break
+            if img_path and os.path.exists(img_path):
+                img_bgr = cv2.imread(img_path)
 
         if img_bgr is None:
             img_bgr = np.zeros((self.target_size, self.target_size, 3), dtype=np.uint8)
 
-        if self.simulate_camera_shift:
-            img_bgr = simulate_portable_camera_shift(img_bgr)
+        # Apply camera shift AFTER crop & resize to target_size (avoids slow 20M-pixel float ops)
+        enhanced_bgr = fast_ben_graham(
+            img_bgr,
+            target_size=self.target_size,
+            framing_invariant=(self.framing_invariant and self.cache_dir is None),
+            simulate_shift=self.simulate_camera_shift,
+        )
+        if self.framing_invariant and self.cache_dir is not None:
+            # Neutralize exterior border mask when reading from already-cropped cache
+            interp = cv2.INTER_AREA if max(img_bgr.shape[:2]) > self.target_size else cv2.INTER_LINEAR
+            resized = cv2.resize(img_bgr, (self.target_size, self.target_size), interpolation=interp)
+            ext_mask = resized.max(axis=2) <= 12
+            enhanced_bgr[ext_mask] = (128, 128, 128)
 
-        enhanced_bgr = fast_ben_graham(img_bgr, target_size=self.target_size, framing_invariant=self.framing_invariant)
         enhanced_rgb = cv2.cvtColor(enhanced_bgr, cv2.COLOR_BGR2RGB)
         pil_img = Image.fromarray(enhanced_rgb)
 
@@ -317,6 +392,51 @@ def _evaluate_loader(model, loader, device, use_ordinal, temp):
     return probs_np, preds_np, targets_np
 
 
+def _compute_ece_and_nll(probs_np, targets_np, n_bins=15):
+    """Computes Expected Calibration Error (ECE) and Negative Log-Likelihood (NLL)."""
+    conf = probs_np.max(axis=1)
+    pred = probs_np.argmax(axis=1)
+    correct = (pred == targets_np).astype(float)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        m = (conf > lo) & (conf <= hi)
+        if m.sum() > 0:
+            ece += (m.sum() / max(len(targets_np), 1)) * abs(correct[m].mean() - conf[m].mean())
+    p_true = np.clip(probs_np[np.arange(len(targets_np)), targets_np], 1e-12, 1.0)
+    nll = float(-np.log(p_true).mean())
+    return float(ece), nll
+
+
+def _harmonize_eval_df(ext_raw, id_col_hint, label_col_hint):
+    """Resolves image ID and DR grade columns across APTOS and IDRiD CSV schemas."""
+    ext_raw = ext_raw.copy()
+    ext_raw.columns = [str(c).strip() for c in ext_raw.columns]
+    cols_lower = {c.lower(): c for c in ext_raw.columns}
+
+    id_col = id_col_hint if id_col_hint in ext_raw.columns else None
+    if id_col is None:
+        for cand in ["id_code", "image name", "image_name", "image_id", "image"]:
+            if cand in cols_lower:
+                id_col = cols_lower[cand]
+                break
+
+    label_col = label_col_hint if label_col_hint in ext_raw.columns else None
+    if label_col is None:
+        for cand in ["diagnosis", "retinopathy grade", "grade", "level"]:
+            if cand in cols_lower:
+                label_col = cols_lower[cand]
+                break
+
+    if id_col is None or label_col is None:
+        raise ValueError(f"Could not find ID/label columns in external CSV columns: {list(ext_raw.columns)}")
+
+    ext_df = ext_raw[[id_col, label_col]].dropna().copy()
+    ext_df.columns = ['id_code', 'diagnosis']
+    ext_df['diagnosis'] = ext_df['diagnosis'].astype(int)
+    return ext_df
+
+
 def _compute_referable_metrics(probs_np, preds_np, targets_np, referable_threshold=None):
     from sklearn.metrics import roc_auc_score
     ref_true = (targets_np >= 2).astype(int)
@@ -407,20 +527,29 @@ def run_training_pipeline(
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])
 
+    cache_dir = os.path.join(
+        "/tmp" if os.path.isdir("/tmp") else output_dir,
+        f"retina_fov_cache_768_fi{1 if framing_invariant else 0}"
+    )
+    prepare_image_cache(df, img_dir, cache_dir, cache_size=768, framing_invariant=framing_invariant)
+
+    dl_workers = 0 if os.name == "nt" else 2
+    pin_mem = torch.cuda.is_available()
+    dl_extra = {"worker_init_fn": _worker_init_fn, "persistent_workers": True} if dl_workers > 0 else {}
     train_loader = DataLoader(
         AdvancedRetinaDataset(
             train_df, img_dir, target_size, train_transforms,
-            framing_invariant=framing_invariant, simulate_camera_shift=True
+            framing_invariant=framing_invariant, simulate_camera_shift=True, cache_dir=cache_dir
         ),
-        batch_size=batch_size, shuffle=True, num_workers=2, pin_memory=torch.cuda.is_available()
+        batch_size=batch_size, shuffle=True, num_workers=dl_workers, pin_memory=pin_mem, **dl_extra
     )
     val_loader = DataLoader(
-        AdvancedRetinaDataset(val_df, img_dir, target_size, eval_transforms, framing_invariant=framing_invariant),
-        batch_size=batch_size, shuffle=False, num_workers=2, pin_memory=torch.cuda.is_available()
+        AdvancedRetinaDataset(val_df, img_dir, target_size, eval_transforms, framing_invariant=framing_invariant, cache_dir=cache_dir),
+        batch_size=batch_size, shuffle=False, num_workers=dl_workers, pin_memory=pin_mem, **dl_extra
     )
     test_loader = DataLoader(
-        AdvancedRetinaDataset(test_df, img_dir, target_size, eval_transforms, framing_invariant=framing_invariant),
-        batch_size=batch_size, shuffle=False, num_workers=2, pin_memory=torch.cuda.is_available()
+        AdvancedRetinaDataset(test_df, img_dir, target_size, eval_transforms, framing_invariant=framing_invariant, cache_dir=cache_dir),
+        batch_size=batch_size, shuffle=False, num_workers=dl_workers, pin_memory=pin_mem, **dl_extra
     )
 
     # 5. Model Initialization
@@ -440,12 +569,14 @@ def run_training_pipeline(
     best_score = -1.0
     best_checkpoint_path = os.path.join(output_dir, f"best_{backbone}_{target_size}.pth")
 
-    print(f"[*] Commencing {epochs}-Epoch Training Loop (AMP={use_amp})...")
+    print(f"[*] Commencing {epochs}-Epoch Training Loop (AMP={use_amp})...", flush=True)
+    num_batches = len(train_loader)
     for epoch in range(1, epochs + 1):
+        t_ep = time.time()
         model.train()
         train_loss, train_total = 0.0, 0
-        for imgs, lbls in train_loader:
-            imgs, lbls = imgs.to(device), lbls.to(device)
+        for b_idx, (imgs, lbls) in enumerate(train_loader, 1):
+            imgs, lbls = imgs.to(device, non_blocking=True), lbls.to(device, non_blocking=True)
             optimizer.zero_grad()
             if use_amp:
                 with torch.amp.autocast("cuda"):
@@ -464,6 +595,12 @@ def run_training_pipeline(
                 optimizer.step()
             train_loss += loss.item() * imgs.size(0)
             train_total += lbls.size(0)
+            if b_idx % 40 == 0 or b_idx == num_batches:
+                print(
+                    f"    [Epoch {epoch:02d}/{epochs:02d}] Batch {b_idx:03d}/{num_batches:03d} | "
+                    f"Loss: {train_loss / max(train_total, 1):.4f} | {time.time() - t_ep:.1f}s",
+                    flush=True,
+                )
 
         scheduler.step()
         epoch_loss = train_loss / max(train_total, 1)
@@ -533,23 +670,45 @@ def run_training_pipeline(
     print(f"[+] Fitted Temperature (T): {fitted_temp:.4f} | Calibrated RDR Threshold: {referable_threshold:.4f}")
 
     # 7. Unbiased Evaluation on Strict Held-Out Test Set
+    test_probs_raw, _, _ = _evaluate_loader(model, test_loader, device, use_ordinal, temp=1.0)
     test_probs, test_preds, test_targets = _evaluate_loader(model, test_loader, device, use_ordinal, temp=fitted_temp)
     test_acc = accuracy_score(test_targets, test_preds)
     test_qwk = cohen_kappa_score(test_targets, test_preds, weights='quadratic')
     within_one = np.mean(np.abs(test_preds - test_targets) <= 1) * 100
+    test_ece_raw, test_nll_raw = _compute_ece_and_nll(test_probs_raw, test_targets)
+    test_ece_cal, test_nll_cal = _compute_ece_and_nll(test_probs, test_targets)
     referable_auc, rdr_sens_argmax, rdr_spec_argmax = _compute_referable_metrics(test_probs, test_preds, test_targets)
     _, rdr_sens_cal, rdr_spec_cal = _compute_referable_metrics(
         test_probs, test_preds, test_targets, referable_threshold=referable_threshold
     )
+
+    test_pred_df = pd.DataFrame({
+        "id_code": test_df["id_code"].values,
+        "true": test_targets,
+        "pred": test_preds,
+        "p_stage0": test_probs[:, 0],
+        "p_stage1": test_probs[:, 1],
+        "p_stage2": test_probs[:, 2],
+        "p_stage3": test_probs[:, 3],
+        "p_stage4": test_probs[:, 4],
+    })
+    test_pred_csv = os.path.join(output_dir, f"test_predictions_{backbone}_{target_size}.csv")
+    test_pred_df.to_csv(test_pred_csv, index=False)
 
     summary = {
         "model_backbone": backbone,
         "input_resolution": f"{target_size}x{target_size}",
         "loss": "coral" if use_ordinal else "ce",
         "framing_invariant": framing_invariant,
+        "seed": 42,
+        "split_counts": {"train": int(len(train_df)), "val": int(len(val_df)), "test": int(len(test_df))},
         "test_accuracy": f"{test_acc*100:.2f}%",
         "test_qwk": f"{test_qwk:.4f}",
         "within_one_stage": f"{within_one:.2f}%",
+        "test_ece_before_scaling": f"{test_ece_raw*100:.2f}%",
+        "test_ece_after_scaling": f"{test_ece_cal*100:.2f}%",
+        "test_nll_before_scaling": f"{test_nll_raw:.4f}",
+        "test_nll_after_scaling": f"{test_nll_cal:.4f}",
         "referable_dr_auc": f"{referable_auc:.4f}",
         "referable_dr_sens_argmax": f"{rdr_sens_argmax*100:.2f}%",
         "referable_dr_spec_argmax": f"{rdr_spec_argmax*100:.2f}%",
@@ -558,44 +717,62 @@ def run_training_pipeline(
         "referable_threshold": f"{referable_threshold:.4f}",
         "fitted_temperature": f"{fitted_temp:.4f}",
         "checkpoint_file": best_checkpoint_path,
+        "test_predictions_csv": test_pred_csv,
     }
 
     # 8. Optional External Unseen-Camera Evaluation (e.g. IDRiD)
     if eval_csv and eval_img_dir and os.path.exists(eval_csv) and os.path.exists(eval_img_dir):
         ext_raw = pd.read_csv(eval_csv)
-        ext_df = ext_raw[[eval_id_col, eval_label_col]].dropna().copy()
-        ext_df.columns = ['id_code', 'diagnosis']
-        ext_df['diagnosis'] = ext_df['diagnosis'].astype(int)
+        ext_df = _harmonize_eval_df(ext_raw, eval_id_col, eval_label_col)
         ext_loader = DataLoader(
             AdvancedRetinaDataset(ext_df, eval_img_dir, target_size, eval_transforms, framing_invariant=framing_invariant),
-            batch_size=batch_size, shuffle=False, num_workers=2
+            batch_size=batch_size, shuffle=False, num_workers=dl_workers
         )
+        ext_probs_raw, _, _ = _evaluate_loader(model, ext_loader, device, use_ordinal, temp=1.0)
         ext_probs, ext_preds, ext_targets = _evaluate_loader(model, ext_loader, device, use_ordinal, temp=fitted_temp)
+        ext_acc = accuracy_score(ext_targets, ext_preds)
+        ext_within_one = np.mean(np.abs(ext_preds - ext_targets) <= 1) * 100
         ext_qwk = cohen_kappa_score(ext_targets, ext_preds, weights='quadratic')
+        ext_ece_raw, _ = _compute_ece_and_nll(ext_probs_raw, ext_targets)
+        ext_ece_cal, _ = _compute_ece_and_nll(ext_probs, ext_targets)
         ext_auc, ext_sens_a, ext_spec_a = _compute_referable_metrics(ext_probs, ext_preds, ext_targets)
         _, ext_sens_c, ext_spec_c = _compute_referable_metrics(
             ext_probs, ext_preds, ext_targets, referable_threshold=referable_threshold
         )
+        ext_pred_csv = os.path.join(output_dir, f"external_predictions_{backbone}_{target_size}.csv")
+        pd.DataFrame({
+            "id_code": ext_df["id_code"].values,
+            "true": ext_targets,
+            "pred": ext_preds,
+            "p_stage0": ext_probs[:, 0],
+            "p_stage1": ext_probs[:, 1],
+            "p_stage2": ext_probs[:, 2],
+            "p_stage3": ext_probs[:, 3],
+            "p_stage4": ext_probs[:, 4],
+        }).to_csv(ext_pred_csv, index=False)
         summary["external_eval"] = {
             "samples": int(len(ext_targets)),
+            "accuracy": f"{ext_acc*100:.2f}%",
+            "within_one_stage": f"{ext_within_one:.2f}%",
             "qwk": f"{ext_qwk:.4f}",
+            "ece_before_scaling": f"{ext_ece_raw*100:.2f}%",
+            "ece_after_scaling": f"{ext_ece_cal*100:.2f}%",
             "referable_dr_auc": f"{ext_auc:.4f}",
             "referable_dr_sens_argmax": f"{ext_sens_a*100:.2f}%",
             "referable_dr_spec_argmax": f"{ext_spec_a*100:.2f}%",
             "referable_dr_sens_calibrated": f"{ext_sens_c*100:.2f}%",
             "referable_dr_spec_calibrated": f"{ext_spec_c*100:.2f}%",
+            "predictions_csv": ext_pred_csv,
         }
 
     # 9. Optional ONNX Export for Fast CPU Inference
     if export_onnx:
         onnx_path = os.path.splitext(best_checkpoint_path)[0] + ".onnx"
         try:
+            import inspect
             model_cpu = model.to("cpu").eval()
             dummy = torch.randn(1, 3, target_size, target_size, dtype=torch.float32)
-            torch.onnx.export(
-                model_cpu,
-                dummy,
-                onnx_path,
+            export_kwargs = dict(
                 export_params=True,
                 opset_version=14,
                 do_constant_folding=True,
@@ -603,6 +780,13 @@ def run_training_pipeline(
                 output_names=["logits"],
                 dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}},
             )
+            try:
+                torch.onnx.export(model_cpu, dummy, onnx_path, **export_kwargs)
+            except Exception:
+                if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+                    torch.onnx.export(model_cpu, dummy, onnx_path, dynamo=False, **export_kwargs)
+                else:
+                    raise
             summary["onnx_file"] = onnx_path
             print(f"[+] Exported ONNX Runtime graph: {onnx_path}")
         except Exception as exc:
@@ -631,13 +815,26 @@ if __name__ == "__main__":
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--out", type=str, default="./model_checkpoints")
-    parser.add_argument("--no-framing-invariant", dest="framing_invariant", action="store_false", default=True)
+    parser.add_argument(
+        "--framing-invariant",
+        dest="framing_invariant",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable active-FOV square cropping + neutral border suppression (default: enabled)",
+    )
     parser.add_argument("--target-rdr-sens", type=float, default=0.92, help="Target validation Referable DR sensitivity for operating threshold")
     parser.add_argument("--eval-csv", type=str, default=None, help="Optional external cohort CSV (e.g., idrid_test.csv)")
     parser.add_argument("--eval-images", type=str, default=None, help="Optional external cohort images folder (e.g., test_images)")
     parser.add_argument("--eval-id-col", type=str, default="id_code")
     parser.add_argument("--eval-label-col", type=str, default="diagnosis")
-    parser.add_argument("--no-onnx", dest="export_onnx", action="store_false", default=True)
+    parser.add_argument(
+        "--export-onnx",
+        dest="export_onnx",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Export dynamic-batch .onnx graph alongside .pth checkpoint (default: enabled)",
+    )
+    parser.add_argument("--no-onnx", dest="export_onnx", action="store_false", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     run_training_pipeline(

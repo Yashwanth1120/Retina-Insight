@@ -307,3 +307,29 @@ def test_stage0_non_referable_override_pdf_and_ui_mount(client, sample_stage_ima
     r_js = client.get("/ui/app.js")
     assert r_js.status_code == 200
     assert "javascript" in r_js.headers.get("content-type", "")
+
+
+def test_screen_multibackbone_convnext_onnx(client, sample_stage_images):
+    """Verifies /api/v1/screen serves convnext_tiny via ONNX Runtime when local ablation checkpoint is present."""
+    import os
+    convnext_pth = "ablation_results/ablation_convnext_512/best_convnext_tiny_512.pth"
+    if not os.path.exists(convnext_pth):
+        pytest.skip("Downloaded ConvNeXt ablation checkpoint not present locally")
+
+    s2 = sample_stage_images[2]
+    resp = client.post(
+        "/api/v1/screen?backbone=convnext_tiny&include_overlay=false&include_csme=false&use_tta=false&use_onnx=true",
+        files={"file": (s2["filename"], s2["bytes"], "image/png")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert 0 <= body["predicted_stage"] <= 4
+    assert body["runtime_backend"].startswith("onnxruntime-cpu")
+
+    pdf_resp = client.post(
+        "/api/v1/report/pdf",
+        files={"file": (s2["filename"], s2["bytes"], "image/png")},
+        data={"backbone": "convnext_tiny", "patient_name": "ConvNeXt Verify"},
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.content.startswith(b"%PDF")

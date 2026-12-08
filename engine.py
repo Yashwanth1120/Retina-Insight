@@ -761,6 +761,14 @@ SUPPORTED_BACKBONES = {
         "default_resolution": 512,
         "params": "28.6M",
         "weights_file": "best_convnext_tiny_512.pth",
+        "weights_candidates": [
+            "best_convnext_tiny_512.pth",
+            "ablation_results/ablation_convnext_512/best_convnext_tiny_512.pth",
+        ],
+        "temp_candidates": [
+            "temperature_convnext_tiny_512.txt",
+            "ablation_results/ablation_convnext_512/temperature_convnext_tiny_512.txt",
+        ],
         "architecture_family": "ConvNeXt (Liu et al.)",
         "description": "Modern 7x7 depthwise convolutions with 4x higher microaneurysm resolution."
     },
@@ -769,6 +777,14 @@ SUPPORTED_BACKBONES = {
         "default_resolution": 380,
         "params": "19.3M",
         "weights_file": "best_efficientnet_b4_380.pth",
+        "weights_candidates": [
+            "best_efficientnet_b4_380.pth",
+            "ablation_results/ablation_effnetb4_380/best_efficientnet_b4_380.pth",
+        ],
+        "temp_candidates": [
+            "temperature_efficientnet_b4_380.txt",
+            "ablation_results/ablation_effnetb4_380/temperature_efficientnet_b4_380.txt",
+        ],
         "architecture_family": "EfficientNet Compound Scaling",
         "description": "Balanced depth, width and resolution compound scaling for ophthalmic pathology."
     },
@@ -888,13 +904,11 @@ def load_onnx_session(onnx_path, num_threads=None):
 
 def export_model_to_onnx(model, onnx_path, target_size=256, opset_version=14):
     """Exports a PyTorch Retina Insight model to ONNX format with dynamic batch axis."""
+    import inspect
     model_cpu = model.to("cpu").eval()
     dummy = torch.randn(1, 3, int(target_size), int(target_size), dtype=torch.float32)
     os.makedirs(os.path.dirname(os.path.abspath(onnx_path)), exist_ok=True)
-    torch.onnx.export(
-        model_cpu,
-        dummy,
-        onnx_path,
+    export_kwargs = dict(
         export_params=True,
         opset_version=opset_version,
         do_constant_folding=True,
@@ -902,6 +916,13 @@ def export_model_to_onnx(model, onnx_path, target_size=256, opset_version=14):
         output_names=["logits"],
         dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}},
     )
+    try:
+        torch.onnx.export(model_cpu, dummy, onnx_path, **export_kwargs)
+    except Exception:
+        if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+            torch.onnx.export(model_cpu, dummy, onnx_path, dynamo=False, **export_kwargs)
+        else:
+            raise
     return onnx_path
 
 
@@ -926,10 +947,18 @@ def load_inference_system(model_path=None, temp_path="temperature.txt", backbone
     b_info = SUPPORTED_BACKBONES.get(backbone, SUPPORTED_BACKBONES["efficientnet_b0"])
 
     actual_backbone = backbone
+    candidate_paths = []
+    if b_info.get("weights_file"):
+        candidate_paths.append(b_info["weights_file"])
+    for cand in b_info.get("weights_candidates", []):
+        if cand and cand not in candidate_paths:
+            candidate_paths.append(cand)
+    resolved_weight = next((p for p in candidate_paths if os.path.exists(p)), None)
+
     if model_path is not None and os.path.exists(model_path) and model_path != "best_retina_model.pth":
         chosen_path = model_path
-    elif os.path.exists(b_info.get("weights_file", "")):
-        chosen_path = b_info.get("weights_file")
+    elif resolved_weight is not None:
+        chosen_path = resolved_weight
     elif os.path.exists("best_retina_model.pth"):
         chosen_path = "best_retina_model.pth"
         actual_backbone = "efficientnet_b0"
@@ -965,16 +994,30 @@ def load_inference_system(model_path=None, temp_path="temperature.txt", backbone
 
     temp = DEFAULT_TEMPERATURE
     temp_from_file = False
+    ckpt_temp_found = False
     if isinstance(checkpoint, dict) and checkpoint.get("fitted_temperature"):
         try:
             ckpt_t = float(checkpoint["fitted_temperature"])
             if ckpt_t > 0:
                 temp = ckpt_t
+                ckpt_temp_found = True
         except (TypeError, ValueError):
             pass
-    if os.path.exists(temp_path):
+
+    resolved_temp_path = None
+    if temp_path and temp_path != "temperature.txt" and os.path.exists(temp_path):
+        resolved_temp_path = temp_path
+    elif not ckpt_temp_found:
+        for t_cand in b_info.get("temp_candidates", []):
+            if t_cand and os.path.exists(t_cand):
+                resolved_temp_path = t_cand
+                break
+        if resolved_temp_path is None and temp_path and os.path.exists(temp_path):
+            resolved_temp_path = temp_path
+
+    if resolved_temp_path is not None:
         try:
-            with open(temp_path, "r") as f:
+            with open(resolved_temp_path, "r") as f:
                 value = float(f.read().strip())
             if value > 0:
                 temp = value
@@ -990,6 +1033,7 @@ def load_inference_system(model_path=None, temp_path="temperature.txt", backbone
         "use_ordinal": use_ordinal,
         "framing_invariant": framing_invariant,
         "referable_threshold": referable_threshold,
+        "fitted_temperature": float(temp),
         "ort_session": ort_session,
         "onnx_path": onnx_candidate if ort_session is not None else None,
         "weights_path": chosen_path,

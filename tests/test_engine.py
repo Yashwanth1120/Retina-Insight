@@ -3,6 +3,7 @@ tests/test_engine.py: Unit tests for core clinical algorithmic engine.
 """
 import io
 import zipfile
+import pytest
 import numpy as np
 import cv2
 from engine import (
@@ -252,10 +253,31 @@ def test_multibackbone_gradcam_and_overlay_resolutions():
 
 def test_load_inference_system_fallback():
     """Verifies load_inference_system gracefully falls back to baseline weights when dedicated weights are absent."""
-    model, cam, temp, temp_from_file, dev = load_inference_system(backbone="convnext_tiny")
+    model, cam, temp, temp_from_file, dev = load_inference_system(backbone="swin_t")
     assert model is not None
     assert cam is not None
     assert temp > 0
+
+
+def test_ablation_multibackbone_temperature_and_onnx():
+    """Verifies downloaded ablation backbones load checkpoint fitted_temperature and ONNX session without root temperature.txt overwrite."""
+    import os
+    from engine import get_model_runtime_meta
+
+    convnext_pth = "ablation_results/ablation_convnext_512/best_convnext_tiny_512.pth"
+    if not os.path.exists(convnext_pth):
+        pytest.skip("Downloaded ConvNeXt ablation checkpoint not present locally")
+
+    model, cam, temp, temp_from_file, dev = load_inference_system(backbone="convnext_tiny", use_onnx=True)
+    meta = get_model_runtime_meta(model)
+    assert meta["backbone"] == "convnext_tiny"
+    assert meta["use_ordinal"] is True
+    assert meta["framing_invariant"] is True
+    assert abs(temp - 1.3705) < 0.01
+    assert abs(meta["fitted_temperature"] - temp) < 1e-6
+    assert temp_from_file is False
+    if dev.type == "cpu":
+        assert meta["ort_session"] is not None
 
 
 def test_gatekeeper_structured_error_codes(sample_stage_images):

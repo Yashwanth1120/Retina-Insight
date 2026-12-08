@@ -448,7 +448,7 @@ async def screen_single_fundus(
     model, grad_cam, target_size, _ = get_backbone_model(backbone)
     meta = get_model_runtime_meta(model)
     device = SYSTEM_STATE["device"]
-    temp = SYSTEM_STATE["temperature"]
+    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
     active_ort = meta.get("ort_session") if use_onnx else None
     compute_cam = bool(include_overlay or include_csme)
 
@@ -541,7 +541,7 @@ async def screen_bilateral(
     model, grad_cam, target_size, _ = get_backbone_model(backbone)
     meta = get_model_runtime_meta(model)
     device = SYSTEM_STATE["device"]
-    temp = SYSTEM_STATE["temperature"]
+    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
     active_ort = meta.get("ort_session") if use_onnx else None
 
     def _run_bilateral():
@@ -752,18 +752,29 @@ async def export_single_pdf(
     clinician_reg_no: Optional[str] = Form(None),
     override_stage: Optional[int] = Form(None, ge=0, le=4),
     override_reason: Optional[str] = Form(None),
+    backbone: str = Form("efficientnet_b0"),
 ):
     """Compiles and streams a zero-PHI ephemeral clinical ReportLab PDF report for single fundus screening."""
     contents = await file.read()
     img_bgr = _decode_image_bytes(contents)
 
-    model = SYSTEM_STATE["model"]
-    grad_cam = SYSTEM_STATE["grad_cam"]
+    model, grad_cam, target_size, _ = get_backbone_model(backbone)
+    meta = get_model_runtime_meta(model)
     device = SYSTEM_STATE["device"]
-    temp = SYSTEM_STATE["temperature"]
+    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
+    active_ort = meta.get("ort_session")
 
     def _build_pdf():
-        proc_rgb, probs, pred_class, heatmap = run_inference_engine(model, grad_cam, device, img_bgr, temp=temp, use_tta=True)
+        proc_rgb, probs, pred_class, heatmap = run_inference_engine(
+            model,
+            grad_cam,
+            device,
+            img_bgr,
+            temp=temp,
+            use_tta=True,
+            target_size=target_size,
+            ort_session=active_ort,
+        )
         conf = float(probs[pred_class] * 100)
         csme_res = detect_macular_edema_risk(img_bgr, heatmap=heatmap, dr_stage=pred_class)
         overlay = generate_cam_overlay(proc_rgb, heatmap, colormap_name="JET (Classic Ophthalmology)", alpha=0.45)
@@ -842,6 +853,7 @@ async def export_bilateral_pdf(
     clinician_reg_no: Optional[str] = Form(None),
     override_stage: Optional[int] = Form(None, ge=0, le=4),
     override_reason: Optional[str] = Form(None),
+    backbone: str = Form("efficientnet_b0"),
 ):
     """Compiles and streams a zero-PHI ephemeral bilateral (OD vs OS) ReportLab PDF report."""
     contents_od = await file_od.read()
@@ -850,17 +862,22 @@ async def export_bilateral_pdf(
     img_od = _decode_image_bytes(contents_od)
     img_os = _decode_image_bytes(contents_os)
 
-    model = SYSTEM_STATE["model"]
-    grad_cam = SYSTEM_STATE["grad_cam"]
+    model, grad_cam, target_size, _ = get_backbone_model(backbone)
+    meta = get_model_runtime_meta(model)
     device = SYSTEM_STATE["device"]
-    temp = SYSTEM_STATE["temperature"]
+    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
+    active_ort = meta.get("ort_session")
 
     def _build_bi_pdf():
         _, _, blur_od, _ = assess_image_quality(img_od)
         _, _, blur_os, _ = assess_image_quality(img_os)
 
-        proc_od, probs_od, pred_od, cam_od = run_inference_engine(model, grad_cam, device, img_od, temp=temp, use_tta=True)
-        proc_os, probs_os, pred_os, cam_os = run_inference_engine(model, grad_cam, device, img_os, temp=temp, use_tta=True)
+        proc_od, probs_od, pred_od, cam_od = run_inference_engine(
+            model, grad_cam, device, img_od, temp=temp, use_tta=True, target_size=target_size, ort_session=active_ort
+        )
+        proc_os, probs_os, pred_os, cam_os = run_inference_engine(
+            model, grad_cam, device, img_os, temp=temp, use_tta=True, target_size=target_size, ort_session=active_ort
+        )
 
         conf_od = float(probs_od[pred_od] * 100)
         conf_os = float(probs_os[pred_os] * 100)

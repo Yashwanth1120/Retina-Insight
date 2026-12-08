@@ -549,6 +549,7 @@
     fd.append("location", $("pt-location").value || "Hyderabad");
     fd.append("clinician_name", clinicianStr);
     fd.append("clinician_reg_no", isCert ? ($("sd-doc-reg").value || "MCI-RET-2018-9844") : "");
+    fd.append("backbone", $("single-backbone").value || "efficientnet_b0");
     if (isCert && state.singleDecision === "override") {
       fd.append("override_stage", String(Number($("sd-override-stage").value || 0)));
       const note = ($("sd-override-note").value || "").trim();
