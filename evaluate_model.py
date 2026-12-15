@@ -293,6 +293,29 @@ def save_plots(cm, bins_raw, bins_cal, ece_raw, ece_cal, out_dir):
     axes[0].set_ylabel("Accuracy")
     fig.tight_layout(); fig.savefig(os.path.join(out_dir, "reliability_diagram.png"), dpi=200); plt.close(fig)
 
+def resolve_eval_temperature(meta, temp_path=None, default_temp=1.3782):
+    """Resolves calibration temperature: explicit --temp > checkpoint fitted_temperature > temperature.txt > default."""
+    if temp_path is not None:
+        if not os.path.exists(temp_path):
+            raise SystemExit(f"Temperature file not found: {temp_path}")
+        with open(temp_path, encoding="utf-8") as f:
+            val = float(f.read().strip())
+        if val <= 0:
+            raise SystemExit(f"Invalid non-positive temperature in {temp_path}: {val}")
+        return val
+    ckpt_temp = (meta or {}).get("fitted_temperature")
+    if ckpt_temp is not None:
+        val = float(ckpt_temp)
+        if val > 0:
+            return val
+    if os.path.exists("temperature.txt"):
+        with open("temperature.txt", encoding="utf-8") as f:
+            val = float(f.read().strip())
+        if val > 0:
+            return val
+    return float(default_temp)
+
+
 # ======================= MAIN =======================
 def main():
     ap = argparse.ArgumentParser()
@@ -301,7 +324,7 @@ def main():
     ap.add_argument("--id-col", default="id_code", help="CSV column with the image name (no extension)")
     ap.add_argument("--label-col", default="diagnosis", help="CSV column with the DR grade 0-4")
     ap.add_argument("--model", default="best_retina_model.pth")
-    ap.add_argument("--temp", default="temperature.txt")
+    ap.add_argument("--temp", default=None, help="optional temperature file (overrides checkpoint fitted_temperature)")
     ap.add_argument("--out", default="eval_results")
     ap.add_argument("--backbone", default="auto", help="Backbone (auto, efficientnet_b0, convnext_tiny, efficientnet_b4, swin_t)")
     ap.add_argument("--size", type=int, default=None, help="Input resolution override (256, 380, 512)")
@@ -335,10 +358,7 @@ def main():
     ref_thr = args.referable_threshold if args.referable_threshold is not None else meta.get("referable_threshold")
     ort_session = load_onnx_session(args.onnx) if args.onnx else None
 
-    temperature = float(meta.get("fitted_temperature") or 1.3782)
-    if os.path.exists(args.temp):
-        with open(args.temp) as f:
-            temperature = float(f.read().strip())
+    temperature = resolve_eval_temperature(meta, args.temp)
 
     print(
         f"Found {len(samples)} labelled images. Running {meta.get('backbone', 'efficientnet_b0')}@{target_size} on "

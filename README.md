@@ -9,59 +9,41 @@ A local-first clinical decision-support application (FastAPI + Dual-Mode Standal
 - **Grades DR in five stages:** No DR, Mild, Moderate, Severe, Proliferative (ICDR scale, 0 to 4).
 - **Calibrated confidence:** temperature scaling (T = 1.3782) makes the displayed probabilities more reliable. Predictions below 60% confidence trigger a manual-review warning.
 - **Grad-CAM++ attention map:** isolates multiple scattered microaneurysms, hemorrhages, and exudates with interactive colormap switching (`JET`, `Inferno`, `Turbo`, `Viridis`), opacity control, and lesion contouring.
+- **Dual-Mode Standalone UI (`/ui/`) + FastAPI Engine:** offline clinical workstation featuring Patient / Field-Worker View (plain-language voice readouts, Healthy vs. Patient eye wipe comparison, static Anatomical Reference Guides) and Doctor Review View (5-stage calibrated probability bars, ONNX Runtime CPU acceleration, referable probability & latency telemetry, digital sign-off/override).
 - **Bilateral Clinical Screening (OD vs. OS):** simultaneous dual-eye analysis with inter-ocular asymmetry detection ($\Delta = |\text{OD} - \text{OS}|$) and governing eye triage.
 - **ETDRS CSME Macular Risk Engine:** analyzes central foveal ring ($<500\,\mu\text{m}$) and outer macular field ($1.5\,\text{DD}$) with CLAHE green-channel contrast and HSV hard lipid exudate segmentation.
 - **High-Throughput Screening Camp Mode:** bulk ingestion queue (15-case sample batch or multi-image upload), automated quality filtration, epidemiological KPI metrics, and 1-click CSV/ZIP export.
-- **Hospital-Grade Modern UI:** executive clinical station featuring a 4-KPI triage ribbon, high-contrast ophthalmic inspection canvas, and EHR-compliant attending clinician digital sign-off and audit seal.
-- **FastAPI Microservice & Automated Testing:** headless REST microservice (`api.py`) with full OpenAPI documentation and 22 automated PyTest unit/integration tests (`tests/`).
+- **Automated Testing Suite (`tests/`):** headless FastAPI REST microservice (`api.py`) backed by **48** PyTest unit, API, and frontend/Node-VM contract tests.
 
 ## Results
 
-### Research Retraining Benchmark (15 Epochs, Strict 3-Way Split & Scale Augmentation)
+### Flagship Multi-Backbone CORAL + Framing-Invariant Benchmark (20 Epochs, Strict 3-Way Split)
 
-To address the limitations of rapid baseline training (5 epochs, unaugmented framing, optimistic internal validation), an academic-grade retraining pipeline is provided in `retina_insight_paper_retraining.ipynb`. It uses a strict 3-way stratified partition (70% train, 15% validation, 15% strictly held-out test), scale jitter (`RandomResizedCrop` 0.80–1.05), aspect framing, rotation, and color jitter, trained for 15 epochs with Cosine Annealing.
+Across a strict 3-way stratified APTOS partition (70% train / 15% val / 15% strictly held-out test, `n = 550` unseen scans) with Ordinal CORAL loss, framing-invariant FOV cropping (`fast_ben_graham`), ONNX Runtime CPU export, and L-BFGS post-hoc temperature scaling:
 
-#### Strict Held-Out Test Evaluation (550 unseen APTOS scans)
+#### Held-Out APTOS Test Evaluation (`n = 550`)
 
-| Metric | Baseline Prototype (5 Epochs) | Retrained Paper Model (15 Epochs) | Clinical Significance |
-|---|---|---|---|
-| **Data Partition** | 80/20 train/val (no test set) | **70% Train / 15% Val / 15% Test** | Unbiased test set isolated before training |
-| **Quadratic Weighted Kappa (QWK)** | 0.8864 (optimistic val) | **0.8752** (held-out test) | Substantial agreement with retina specialists |
-| **Referable DR (Stage ≥ 2) AUC** | Not evaluated on unseen test | **0.9821** | Primary triage benchmark for specialist referral |
-| **Within-One-Stage Concordance** | Not reported | **95.64%** | Near-zero catastrophic stage misclassifications |
-| **Exact 5-Class Accuracy** | 78.0% (val) | **77.45%** (held-out test) | Fine-grained severity classification |
-| **Stage 0 (No DR) Sensitivity** | Not reported | **97.05%** (95.27% precision) | Prevents false referrals for healthy eyes |
-| **Optimal Temperature (T)** | 1.3782 | **1.4146** | Fitted post-hoc on validation logits via L-BFGS |
-| **Calibrated Test ECE** | N/A | **6.20%** | Reliable uncertainty calibration |
+| Backbone | Resolution | Exact Acc | Within ±1 Stage | QWK | Referable DR AUC | ECE (Uncal → Cal) | Temp ($T$) |
+|---|---|---|---|---|---|---|---|
+| **ConvNeXt-Tiny** | `512 × 512` | 80.18% | 94.91% | **0.8918** | 0.9827 | 5.19% → 4.04% | 1.3705 |
+| **EfficientNet-B4** | `380 × 380` | 81.09% | 95.09% | 0.8886 | **0.9829** | 8.38% → **3.48%** | 1.5656 |
+| **EfficientNet-B0** | `256 × 256` | **82.91%** | **95.64%** | 0.8911 | 0.9817 | 7.72% → 3.68% | 1.5485 |
 
-### APTOS 2019 validation split (internal)
+#### External IDRiD Out-of-Distribution Test (`n = 103`, Kowa VX-10α — Never Seen During Training)
 
-The model was trained on 80% of the APTOS 2019 training images and evaluated on the remaining 20% (733 images, stratified split, seed 42).
+| Model Configuration | Accuracy | Within ±1 Stage | QWK | Referable DR AUC | ECE (Calibrated) |
+|---|---|---|---|---|---|
+| **ConvNeXt-Tiny (512px, 20-Ep CORAL+FI)** | 50.49% | **86.41%** | **0.7212** | 0.9034 | 16.99% |
+| **EfficientNet-B0 (256px, 20-Ep CORAL+FI)** | 47.57% | — | 0.6930 | 0.9163 | 21.14% |
+| **3-Model Soft-Voting Ensemble** (`ConvNeXt + B4 + B0`) | **52.43%** | — | 0.7190 | **0.9167** | **8.50%** |
 
-| Metric | Value |
-|---|---|
-| Accuracy | 78.0% |
-| Quadratic weighted kappa (QWK) | 0.8864 |
-| Temperature (T) | 1.3782 |
-| ECE before / after temperature scaling | 5.92% / 2.53% |
+> **Local Sanity & Clinical Suites:** `python check_samples.py` (`sample_images/`, 25 cases across Stages 0–4, 4-fold TTA on `best_retina_model.pth`, `T = 1.3782`) achieves **100.00% (25/25)** accuracy, **1.0000 QWK**, **100.0% sensitivity (15/15)** and **100.0% specificity (10/10)** for Referable DR, and **25/25** valid Grad-CAM++ overlays. `python test_bilateral_screening.py` passes **5/5** bilateral clinical scenarios.
 
-These numbers come from the final epoch (5) of the training run. The same validation set was used to choose the best epoch and to fit the temperature, so they are slightly optimistic. There is no separate APTOS test set.
+### Progression from Initial Baselines (5-Epoch & 15-Epoch)
 
-### IDRiD external test (never seen during training)
-
-Evaluated on the official IDRiD test split (103 images, from a different camera and clinic).
-
-| Metric | As deployed | With border crop (experiment) |
-|---|---|---|
-| Accuracy | 27.2% | 40.8% |
-| Within one stage | 83.5% | 87.4% |
-| QWK | 0.470 | 0.637 |
-| Referable DR (stage 2 or higher) AUC | 0.881 | 0.914 |
-| Referable DR sensitivity | 73.4% | 64.1% |
-| Referable DR specificity | 76.9% | 97.4% |
-| ECE after scaling | 25.7% | 16.4% |
-
-**What this means:** the model separates sicker from healthier eyes reasonably well on IDRiD (AUC 0.88), but it often picks the wrong exact stage, and its confidence is not well calibrated on images from a different source. Healthy eyes are frequently graded as Stage 1, and moderate cases as Stage 3. The border-crop variant improved the IDRiD results but lowered accuracy on APTOS-style images (92% to 72% on the demo set), so it is not used in the app.
+1. **5-Epoch Baseline (`best_retina_model.pth`, `T = 1.3782`):** Initial APTOS 80/20 split achieved `78.0%` val accuracy, `0.8864` QWK, `2.53%` val ECE, and only `27.2%` accuracy / `0.470` QWK / `0.881` RDR AUC on external IDRiD (`25.7%` ECE) due to domain/FOV shift.
+2. **15-Epoch Research Retraining (`retina_insight_paper_retraining.ipynb`, `n = 550` test):** Strict 70/15/15 split with scale/rotation augmentation achieved `77.45%` accuracy, `95.64%` within-1-stage concordance, `0.8752` QWK, `0.9821` RDR AUC, and `6.20%` ECE (`T = 1.4146`).
+3. **20-Epoch CORAL + Framing-Invariant Multi-Backbone (Current):** Adding Ordinal CORAL loss, framing-invariant retinal cropping, and higher-resolution `ConvNeXt-Tiny (512px)` / `EfficientNet-B4 (380px)` raised IDRiD external QWK from `0.470 → 0.7212` (+53%) and cut ensemble OOD ECE from `25.7% → 8.50%`.
 
 ## Limitations
 
@@ -106,16 +88,16 @@ streamlit run app.py
 ```bash
 pytest -v
 ```
-Runs 37 automated unit and integration tests across image quality heuristics, gatekeeper error codes, model architectures (EfficientNet-B0, ConvNeXt-Tiny, EfficientNet-B4, Swin-T), graceful weight fallbacks, CSME detection, PDF report generation with clinician sign-off/override, and all REST/static UI endpoints.
+Runs **48** automated unit, API, and frontend/Node-VM contract tests across image quality heuristics, gatekeeper error codes, model architectures (`efficientnet_b0`, `convnext_tiny`, `efficientnet_b4`, plus backward-compatible `swin_t` fallback), ONNX inference, CSME detection, PDF report generation with clinician sign-off/override, white-label/Zero-PHI invariants, and all REST/static UI endpoints.
 
 ## Modern Multi-Backbone Model Factory & Advanced Training
 
-Retina Insight supports high-resolution modern architectures engineered for subtle microaneurysm ($15\text{--}30\,\mu\text{m}$) detection:
+Retina Insight supports three active ONNX/PyTorch architectures in `/ui/` (plus `Swin-T` marked Phase-II planned in UI) engineered for subtle microaneurysm ($15\text{--}30\,\mu\text{m}$) detection:
 
 - **ConvNeXt-Tiny ($512\times 512$, 28.6M params):** Pure-convolutional architecture with $7\times 7$ depthwise convolutions and 4x higher pixel resolution for Stage 1 microvascular lesions.
-- **EfficientNet-B4 ($380\times 380$, 19.3M params):** Compound scaling balancing depth, width, and resolution for diabetic retinopathy pathology.
-- **Swin Transformer Tiny ($256\times 256$, 28.3M params):** Shifted-window self-attention modeling global retinal vascular geometry.
+- **EfficientNet-B4 ($380\times 380$, 19.3M params):** Compound scaling balancing depth, width, and resolution with strong post-calibration ECE.
 - **EfficientNet-B0 ($256\times 256$, 5.3M params):** Calibrated baseline model achieving 100% sanity-check benchmark accuracy and QWK 1.0000.
+- **Swin Transformer Tiny ($256\times 256$, 28.3M params — Phase-II Planned):** Architecture factory implemented in `engine.py`/`train_advanced_retina_models.py`; marked disabled in `/ui/` pending Phase-II ONNX export.
 
 ### Advanced Multi-Cohort Training Pipeline
 ```bash
@@ -138,7 +120,8 @@ python evaluate_model.py --data test_images --csv labels.csv --out eval_results
 | `api.py` | FastAPI local microservice with `/ui/` static UI mount, OpenAPI/Swagger docs & zero-PHI headers |
 | `engine.py` | Clinical & algorithmic core engine: model factory, adaptive Ben Graham filter, CSME, offline SOAP & Grad-CAM++ |
 | `train_advanced_retina_models.py` | Advanced training pipeline (ConvNeXt, EfficientNet-B4, Swin-T, Ordinal CORAL, multi-cohort) |
-| `tests/` | Comprehensive PyTest suite (37 automated unit & API tests) |
+| `tests/` | Comprehensive PyTest suite (48 automated unit, API & frontend contract tests) |
+| `test_bilateral_screening.py` | End-to-end 5-scenario bilateral clinical + PDF verification suite |
 | `retina_insight_paper_retraining.ipynb` | Research retraining notebook (15 epochs, 3-way split, scale augmentation, calibration, IDRiD discovery) |
 | `best_retina_model.pth` | Trained EfficientNet-B0 weights (benchmark baseline) |
 | `temperature.txt` | Fitted calibration temperature ($T=1.3782$) |

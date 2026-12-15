@@ -333,3 +333,20 @@ def test_screen_multibackbone_convnext_onnx(client, sample_stage_images):
     )
     assert pdf_resp.status_code == 200
     assert pdf_resp.content.startswith(b"%PDF")
+
+
+def test_api_helpers_clinician_whitespace_and_filename():
+    """Verifies clinician registration whitespace fallback, backend label, and safe PDF filename sanitization."""
+    from api import _build_clinician_info, _resolve_backend_label, _safe_pdf_filename
+
+    c_info = _build_clinician_info("Dr. Rao", "   ", override_stage=2, override_stage_name="Stage 2: Moderate DR")
+    assert c_info is not None
+    assert c_info["name"] == "Dr. Rao"
+    assert c_info["reg_no"] == "MCI-RET-VALIDATED"
+    assert c_info["override_stage_idx"] == 2
+
+    assert _build_clinician_info("   ", "REG-1") is None
+    assert _resolve_backend_label(object(), True, True, "cpu") == "onnxruntime-cpu+gradcam"
+    assert _resolve_backend_label(object(), False, True, "cpu") == "onnxruntime-cpu"
+    assert _resolve_backend_label(None, True, True, "cpu") == "pytorch-cpu"
+    assert _safe_pdf_filename("Retina_Report", "!!!").startswith("Retina_Report_Patient_")

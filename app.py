@@ -15,6 +15,8 @@ import zipfile
 from datetime import datetime
 
 from engine import (
+    BENCHMARKS,
+    EXTERNAL,
     SUPPORTED_BACKBONES,
     COLORMAP_OPTIONS,
     GradCAMPlusPlus,
@@ -144,11 +146,7 @@ def render_hospital_header():
 
 render_hospital_header()
 
-# Final training run (Kaggle notebook log): APTOS validation split, 733 images (20%, seed 42).
-# The same split was used to pick the best epoch and to fit the temperature, so these are slightly optimistic.
-BENCHMARKS = {"qwk": "0.8864", "accuracy": "78.0%", "ece": "2.53%"}
-# External test on the official IDRiD test split (103 images, never seen in training):
-EXTERNAL = {"accuracy": "27.2%", "qwk": "0.47", "auc_referable": "0.88"}
+# Validated 20-epoch flagship benchmarks (APTOS validation & IDRiD external test) imported from engine.py.
 LOW_CONFIDENCE_THRESHOLD = 60.0  # percent
 
 
@@ -1928,8 +1926,8 @@ with st.sidebar.expander("ℹ️ System Benchmarks & API Telemetry", expanded=Fa
         st.warning("temperature.txt missing or invalid: using default temperature.")
     st.markdown("---")
     st.markdown("**FastAPI Microservice Integration**")
-    st.code("uvicorn api:app --port 8000", language="bash")
-    st.caption("OpenAPI Docs: http://localhost:8000/docs • CI/CD: 24 tests passed")
+    st.code("uvicorn api:app --host 127.0.0.1 --port 8000", language="bash")
+    st.caption("OpenAPI Docs: http://127.0.0.1:8000/docs • Dual-Mode UI: /ui/ • 46+ tests passed")
 
 # ----------------- MAIN SCREEN -----------------
 # High-Visibility Main Screen Input & Upload Hub

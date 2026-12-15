@@ -48,7 +48,7 @@
       <label for="api-base-input">FastAPI Base URL:</label>
       <input id="api-base-input" type="url" value="http://127.0.0.1:8000" />
       <button id="api-reconnect-btn" class="btn btn-primary btn-sm" type="button">Reconnect</button>
-      <span class="config-hint">Start backend: <code>uvicorn api:app --port 8000</code></span>
+      <span class="config-hint">Start backend: <code>uvicorn api:app --host 127.0.0.1 --port 8000</code> (open <code>/ui/</code>)</span>
     </div>
 
     <!-- Non-Diagnostic Compliance & Active Mode Indicator -->
@@ -133,7 +133,7 @@
                   <option value="efficientnet_b0" selected>EfficientNet-B0 (256px • Calibrated)</option>
                   <option value="convnext_tiny">ConvNeXt-Tiny (512px)</option>
                   <option value="efficientnet_b4">EfficientNet-B4 (380px)</option>
-                  <option value="swin_t">Swin-T Transformer (256px)</option>
+                  <option value="swin_t" disabled>Swin-T Transformer (Phase-II Planned)</option>
                 </select>
               </div>
               <div class="field-group">
@@ -251,7 +251,7 @@
               <div class="card-header wrap-header">
                 <div>
                   <h2>👁️ Healthy Eye vs. Patient Eye</h2>
-                  <p class="muted-label">Compare a clean healthy eye with this patient's eye scan (tap pins 1–3)</p>
+                  <p class="muted-label">Compare a clean eye with this scan (tap Anatomical Reference Guides 1–3)</p>
                 </div>
                 <div class="inline-row">
                   <button id="sp-show-raw-btn" class="btn btn-outline btn-xs" type="button">Normal Photo</button>
@@ -272,15 +272,16 @@
                   <div class="eye-box-label" id="sp-scan-label">🔍 This Patient's Eye</div>
                   <div class="wipe-viewport">
                     <img id="sp-patient-img" class="wipe-base-img" alt="Patient eye visual comparison" />
-                    <button type="button" class="lesion-pin pin-red pulse-pin sp-pin" data-pin="1" style="top: 32%; left: 33%;">1</button>
-                    <button type="button" class="lesion-pin pin-amber sp-pin" data-pin="2" style="top: 52%; left: 50%;">2</button>
-                    <button type="button" class="lesion-pin pin-green sp-pin" data-pin="3" style="top: 47%; left: 74%;">3</button>
+                    <button type="button" class="lesion-pin pin-red ref-guide-pin sp-pin" data-pin="1" style="top: 32%; left: 33%;" title="Static Anatomical Reference Guide 1 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 1 (Fixed Landmark — Not AI Detector)">1</button>
+                    <button type="button" class="lesion-pin pin-amber ref-guide-pin sp-pin" data-pin="2" style="top: 52%; left: 50%;" title="Static Anatomical Reference Guide 2 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 2 (Fixed Landmark — Not AI Detector)">2</button>
+                    <button type="button" class="lesion-pin pin-green ref-guide-pin sp-pin" data-pin="3" style="top: 47%; left: 74%;" title="Static Anatomical Reference Guide 3 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 3 (Fixed Landmark — Not AI Detector)">3</button>
+                    <span class="corner-tag tag-guide">📍 Guides 1–3: Static Landmarks (Not AI Detectors)</span>
                   </div>
                   <div class="pin-info-card">
                     <span id="sp-pin-emoji" class="pin-emoji">🩸</span>
                     <div>
-                      <div id="sp-pin-title" class="pin-title">Pin 1: Leaking Red Blood Spots</div>
-                      <div id="sp-pin-desc" class="pin-desc">Weak blood vessels can leak tiny drops of blood inside the eye.</div>
+                      <div id="sp-pin-title" class="pin-title">Anatomical Reference Guide 1: Leaking Red Blood Spots</div>
+                      <div id="sp-pin-desc" class="pin-desc">Fixed guide for retinal vessels; the AI color map highlights patient-specific spots.</div>
                     </div>
                   </div>
                 </div>
@@ -399,7 +400,7 @@
               <div class="card-header wrap-header">
                 <div>
                   <h2>🔬 Grad-CAM++ &amp; ETDRS Macular Inspector</h2>
-                  <p class="muted-label">Drag wipe slider across Raw Fundus ↔ AI Attribution; tap pins 1–3</p>
+                  <p class="muted-label">Drag wipe slider across Raw Fundus ↔ Grad-CAM++; tap Anatomical Reference Guides 1–3</p>
                 </div>
                 <div class="inline-row">
                   <button id="sd-layer-cam-btn" class="btn btn-outline btn-xs active" type="button">Grad-CAM++ Map</button>
@@ -431,17 +432,18 @@
                       <img id="sd-raw-img" alt="Original retinal photograph" />
                     </div>
                     <div id="sd-wipe-divider" class="wipe-divider" style="left: 55%;"><span class="wipe-handle">↔</span></div>
-                    <button type="button" class="lesion-pin pin-red pulse-pin sd-pin" data-pin="1" style="top: 32%; left: 33%;">1</button>
-                    <button type="button" class="lesion-pin pin-amber sd-pin" data-pin="2" style="top: 52%; left: 50%;">2</button>
-                    <button type="button" class="lesion-pin pin-green sd-pin" data-pin="3" style="top: 47%; left: 74%;">3</button>
+                    <button type="button" class="lesion-pin pin-red ref-guide-pin sd-pin" data-pin="1" style="top: 32%; left: 33%;" title="Static Anatomical Reference Guide 1 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 1 (Fixed Landmark — Not AI Detector)">1</button>
+                    <button type="button" class="lesion-pin pin-amber ref-guide-pin sd-pin" data-pin="2" style="top: 52%; left: 50%;" title="Static Anatomical Reference Guide 2 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 2 (Fixed Landmark — Not AI Detector)">2</button>
+                    <button type="button" class="lesion-pin pin-green ref-guide-pin sd-pin" data-pin="3" style="top: 47%; left: 74%;" title="Static Anatomical Reference Guide 3 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 3 (Fixed Landmark — Not AI Detector)">3</button>
                     <span class="corner-tag tag-left">Raw Fundus</span>
                     <span id="sd-right-tag" class="corner-tag tag-right">Grad-CAM++</span>
+                    <span class="corner-tag tag-guide">📍 Guides 1–3: Static Landmarks (Not AI Detectors)</span>
                   </div>
                   <div class="pin-info-card">
                     <span id="sd-pin-emoji" class="pin-emoji">🩸</span>
                     <div>
-                      <div id="sd-pin-title" class="pin-title">Pin 1: Microvascular Hemorrhages</div>
-                      <div id="sd-pin-desc" class="pin-desc">Grad-CAM++ localizes microaneurysms, dot/blot hemorrhages, and neovascular tufts.</div>
+                      <div id="sd-pin-title" class="pin-title">Anatomical Reference Guide 1: Microvascular Hemorrhages</div>
+                      <div id="sd-pin-desc" class="pin-desc">Fixed anatomical guide; Grad-CAM++ provides pixel-specific lesion attribution.</div>
                     </div>
                   </div>
                 </div>
@@ -944,10 +946,10 @@
           <span class="muted-label">GET /api/v1/benchmarks</span>
         </div>
         <div id="benchmarks-grid" class="kpi-6-grid">
-          <div class="kpi-card"><div class="kpi-label">APTOS Held-Out (15-Ep)</div><div class="kpi-val">0.8752 QWK</div><div class="kpi-sub">AUC 0.9821 • 95.64% ±1</div></div>
-          <div class="kpi-card"><div class="kpi-label">Calibration ECE</div><div class="kpi-val">6.20%</div><div class="kpi-sub">Temperature Scaling</div></div>
-          <div class="kpi-card"><div class="kpi-label">Local Sample Check</div><div class="kpi-val">100% (25/25)</div><div class="kpi-sub">4-Fold TTA Verified</div></div>
-          <div class="kpi-card"><div class="kpi-label">External IDRiD OOD</div><div class="kpi-val" id="bm-idrid-auc">0.88 AUC</div><div class="kpi-sub">103 Unseen Scans</div></div>
+          <div class="kpi-card"><div class="kpi-label">APTOS ConvNeXt-512 (20-Ep)</div><div class="kpi-val">0.8918 QWK</div><div class="kpi-sub">0.9827 RDR AUC &bull; 4.04% ECE</div></div>
+          <div class="kpi-card"><div class="kpi-label">EffNet-B4 / B0 (20-Ep)</div><div class="kpi-val">0.8886 / 0.8911 QWK</div><div class="kpi-sub">B4@380: 0.9829 AUC, 3.48% ECE &bull; B0@256: 0.9817 AUC, 3.68% ECE</div></div>
+          <div class="kpi-card"><div class="kpi-label">Local Sample Check</div><div class="kpi-val">100% (25/25)</div><div class="kpi-sub">4-Fold TTA Verified &bull; QWK 1.0000</div></div>
+          <div class="kpi-card"><div class="kpi-label">External IDRiD OOD (n=103)</div><div class="kpi-val" id="bm-idrid-auc">0.9034 AUC</div><div class="kpi-sub">ConvNeXt: 0.7212 QWK, 50.49% Acc &bull; 3-Model Ens: 0.9167 AUC, 0.7190 QWK, 8.50% ECE</div></div>
           <div class="kpi-card"><div class="kpi-label">Production Temp (T)</div><div class="kpi-val" id="bm-temp">1.3782</div><div class="kpi-sub">Loaded from API</div></div>
           <div class="kpi-card"><div class="kpi-label">Manual Review Gate</div><div class="kpi-val" id="bm-thresh">60.0%</div><div class="kpi-sub">Low-Confidence Alert</div></div>
         </div>

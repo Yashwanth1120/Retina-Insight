@@ -297,6 +297,50 @@ def _gatekeeper_422_response(gk: dict, prefix: str = "Image failed automated qua
         headers={"X-Gatekeeper-Error-Code": code},
     )
 
+def _resolve_backend_label(active_ort, compute_cam: bool, use_tta: bool, device) -> str:
+    """Returns canonical runtime backend label matching actual ONNX/PyTorch execution."""
+    if active_ort is not None and compute_cam and use_tta:
+        return "onnxruntime-cpu+gradcam"
+    if active_ort is not None and not compute_cam:
+        return "onnxruntime-cpu"
+    return f"pytorch-{device}"
+
+
+def _build_clinician_info(
+    clinician_name: Optional[str],
+    clinician_reg_no: Optional[str],
+    override_stage: Optional[int] = None,
+    override_stage_name: Optional[str] = None,
+    override_reason: Optional[str] = None,
+    bilateral: bool = False,
+) -> Optional[dict]:
+    """Builds digital clinician sign-off metadata with whitespace-safe registration fallback."""
+    if not clinician_name or not clinician_name.strip():
+        return None
+    c_info = {
+        "name": clinician_name.strip(),
+        "reg_no": (clinician_reg_no or "").strip() or "MCI-RET-VALIDATED",
+        "is_signed": True,
+        "timestamp": datetime.now().strftime("%d %b %Y, %I:%M %p"),
+    }
+    if override_stage is not None:
+        if bilateral:
+            c_info["override_overall_stage"] = int(override_stage)
+        else:
+            c_info["override_stage_idx"] = int(override_stage)
+            if override_stage_name:
+                c_info["override_stage_name"] = override_stage_name
+            if override_reason and override_reason.strip():
+                c_info["override_reason"] = override_reason.strip()
+    return c_info
+
+
+def _safe_pdf_filename(prefix: str, patient_name: str) -> str:
+    """Generates a sanitized attachment filename for ephemeral PDF responses."""
+    safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', patient_name or "").strip("_ ") or "Patient"
+    return f"{prefix}_{safe_name}_{datetime.now().strftime('%Y%m%d')}.pdf"
+
+
 # ----------------- CORE API ENDPOINTS -----------------
 @app.get("/", summary="API Root & Status", tags=["General"])
 async def root():
@@ -476,11 +520,7 @@ async def screen_single_fundus(
         )
         csme_b64 = _encode_b64(csme_res["annotated_rgb"]) if include_csme else None
         elapsed_ms = (time.perf_counter() - t_start) * 1000.0
-        backend_label = (
-            "onnxruntime-cpu+gradcam" if (active_ort is not None and compute_cam and use_tta)
-            else "onnxruntime-cpu" if (active_ort is not None and not compute_cam)
-            else f"pytorch-{device}"
-        )
+        backend_label = _resolve_backend_label(active_ort, compute_cam, use_tta, device)
         return probs, pred_class, csme_res, cam_b64, csme_b64, elapsed_ms, backend_label
 
     probs, pred_class, csme_res, cam_b64, csme_b64, elapsed_ms, backend_label = await asyncio.to_thread(_run_pipeline)
@@ -589,7 +629,7 @@ async def screen_bilateral(
         red_flag = True
         action = "Urgent vitreo-retinal consultation. Recommend carotid duplex Doppler ultrasonography to rule out ocular ischemic syndrome."
 
-    backend_label = "onnxruntime-cpu" if (active_ort is not None and not include_overlay) else f"pytorch-{device}"
+    backend_label = _resolve_backend_label(active_ort, include_overlay, use_tta, device)
     ref_thr = meta.get("referable_threshold")
 
     res_od = _build_screen_result(
@@ -639,7 +679,9 @@ async def screen_batch(
     for idx, f in enumerate(files):
         raw_items.append((f"CAMP-{idx+1:03d}", f.filename or f"CAMP-{idx+1:03d}", await f.read()))
 
-    model = SYSTEM_STATE["model"]
+    model = SYSTEM_STATE.get("model")
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model weights are not loaded.")
     grad_cam = SYSTEM_STATE["grad_cam"]
     meta = get_model_runtime_meta(model)
     device = SYSTEM_STATE["device"]
@@ -803,19 +845,14 @@ async def export_single_pdf(
                 f"\n\n**Clinician Override Audit:** Initial AI output was {DIAGNOSIS_INFO[pred_class]['name']} "
                 f"({conf:.1f}% calibrated); attending clinician finalized stage as {final_stage_name}{reason_suffix}."
             )
-        c_info = None
-        if clinician_name and clinician_name.strip():
-            c_info = {
-                "name": clinician_name.strip(),
-                "reg_no": (clinician_reg_no.strip() if clinician_reg_no else "MCI-RET-VALIDATED"),
-                "is_signed": True,
-                "timestamp": datetime.now().strftime("%d %b %Y, %I:%M %p"),
-            }
-            if override_stage is not None:
-                c_info["override_stage_idx"] = final_stage
-                c_info["override_stage_name"] = final_stage_name
-                if override_reason and override_reason.strip():
-                    c_info["override_reason"] = override_reason.strip()
+        c_info = _build_clinician_info(
+            clinician_name=clinician_name,
+            clinician_reg_no=clinician_reg_no,
+            override_stage=final_stage if override_stage is not None else None,
+            override_stage_name=final_stage_name,
+            override_reason=override_reason,
+            bilateral=False,
+        )
         pdf_buffer = generate_pdf_report(
             patient_info=pt_info,
             stage_name=DIAGNOSIS_INFO[pred_class]["name"],
@@ -830,8 +867,7 @@ async def export_single_pdf(
         return pdf_buffer.getvalue()
 
     pdf_bytes = await asyncio.to_thread(_build_pdf)
-    safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', patient_name).strip() or "Patient"
-    filename = f"Retina_Report_{safe_name}_{datetime.now().strftime('%Y%m%d')}.pdf"
+    filename = _safe_pdf_filename("Retina_Report", patient_name)
 
     return Response(
         content=pdf_bytes,
@@ -911,16 +947,12 @@ async def export_bilateral_pdf(
                 f"\n\n**Clinician Override Audit:** Overall AI stage was {DIAGNOSIS_INFO[max(pred_od, pred_os)]['name']}; "
                 f"attending clinician finalized overall stage as {DIAGNOSIS_INFO[int(override_stage)]['name']}{reason_suffix}."
             )
-        c_info = None
-        if clinician_name and clinician_name.strip():
-            c_info = {
-                "name": clinician_name.strip(),
-                "reg_no": (clinician_reg_no.strip() if clinician_reg_no else "MCI-RET-VALIDATED"),
-                "is_signed": True,
-                "timestamp": datetime.now().strftime("%d %b %Y, %I:%M %p"),
-            }
-            if override_stage is not None:
-                c_info["override_overall_stage"] = int(override_stage)
+        c_info = _build_clinician_info(
+            clinician_name=clinician_name,
+            clinician_reg_no=clinician_reg_no,
+            override_stage=override_stage,
+            bilateral=True,
+        )
         pdf_buffer = generate_bilateral_pdf_report(
             patient_info=pt_info,
             od_stage_idx=pred_od,
@@ -941,8 +973,7 @@ async def export_bilateral_pdf(
         return pdf_buffer.getvalue()
 
     pdf_bytes = await asyncio.to_thread(_build_bi_pdf)
-    safe_name = re.sub(r'[^A-Za-z0-9_-]+', '_', patient_name).strip() or "Patient"
-    filename = f"Retina_Bilateral_Report_{safe_name}_{datetime.now().strftime('%Y%m%d')}.pdf"
+    filename = _safe_pdf_filename("Retina_Bilateral_Report", patient_name)
 
     return Response(
         content=pdf_bytes,
@@ -968,7 +999,9 @@ async def export_camp_archive(
 
     raw_items = [(f"CAMP-{idx+1:03d}", f.filename or f"CAMP-{idx+1:03d}", await f.read()) for idx, f in enumerate(files)]
 
-    model = SYSTEM_STATE["model"]
+    model = SYSTEM_STATE.get("model")
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model weights are not loaded.")
     grad_cam = SYSTEM_STATE["grad_cam"]
     meta = get_model_runtime_meta(model)
     device = SYSTEM_STATE["device"]

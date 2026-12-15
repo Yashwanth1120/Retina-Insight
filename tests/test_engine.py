@@ -444,3 +444,22 @@ def test_stage0_non_referable_and_stage1_alignment(loaded_system, sample_stage_i
     )
     assert pred1 == 1
     assert probs1[1] > 0.5
+
+
+def test_evaluate_model_temperature_precedence(tmp_path):
+    """Verifies evaluate_model prefers checkpoint fitted_temperature over root temperature.txt."""
+    from evaluate_model import resolve_eval_temperature
+
+    # Checkpoint fitted_temperature overrides root temperature.txt when --temp is omitted
+    t_ckpt = resolve_eval_temperature({"fitted_temperature": 1.425}, temp_path=None)
+    assert abs(t_ckpt - 1.425) < 1e-6
+
+    # Falls back to root temperature.txt when checkpoint has no fitted_temperature
+    t_root = resolve_eval_temperature({"fitted_temperature": None}, temp_path=None)
+    assert abs(t_root - 1.3782) < 0.01
+
+    # Explicit --temp file overrides checkpoint fitted_temperature
+    custom_temp = tmp_path / "custom_t.txt"
+    custom_temp.write_text("1.65\n", encoding="utf-8")
+    t_explicit = resolve_eval_temperature({"fitted_temperature": 1.425}, temp_path=str(custom_temp))
+    assert abs(t_explicit - 1.65) < 1e-6

@@ -37,8 +37,8 @@ DEFAULT_TEMPERATURE = 1.3782
 LOW_CONFIDENCE_THRESHOLD = 60.0  # percent
 DEFAULT_REFERABLE_THRESHOLD = 0.50
 
-BENCHMARKS = {"qwk": "0.8864", "accuracy": "78.0%", "ece": "2.53%"}
-EXTERNAL = {"accuracy": "27.2%", "qwk": "0.47", "auc_referable": "0.88"}
+BENCHMARKS = {"qwk": "0.8918", "accuracy": "80.18%", "ece": "4.04%"}
+EXTERNAL = {"accuracy": "50.49%", "qwk": "0.7212", "auc_referable": "0.9034"}
 
 GATEKEEPER_ERROR_CODES = ("ok", "blur", "dark", "glare", "not_an_eye")
 

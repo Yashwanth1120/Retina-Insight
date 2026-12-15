@@ -20,11 +20,16 @@
     singleBlob: null,
     singleFilename: "scan.png",
     singlePreviewUrl: "",
+    singlePreviewIsBlob: false,
     singleResult: null,
     biOdBlob: null,
     biOdName: "od.png",
+    biOdPreviewIsBlob: false,
+    biOdPreviewUrl: "",
     biOsBlob: null,
     biOsName: "os.png",
+    biOsPreviewIsBlob: false,
+    biOsPreviewUrl: "",
     biResult: null,
     campFiles: [],
     campResult: null,
@@ -141,15 +146,15 @@
   };
 
   const PLAIN_PINS = {
-    "1": { emoji: "🩸", title: "Pin 1: Leaking Red Blood Spots", desc: "Weak blood vessels can leak tiny drops of blood inside the back of the eye." },
-    "2": { emoji: "💧", title: "Pin 2: Center Vision Zone", desc: "This center part lets you read and see faces. Swelling here makes sight blurry." },
-    "3": { emoji: "🧠", title: "Pin 3: Eye Nerve", desc: "The nerve cable connecting your eye to your brain. Eye doctors check this too." }
+    "1": { emoji: "🩸", title: "Anatomical Reference Guide 1: Leaking Red Blood Spots", desc: "Fixed guide for retinal vessels; the AI color map highlights patient-specific spots." },
+    "2": { emoji: "💧", title: "Anatomical Reference Guide 2: Center Vision Zone", desc: "Fixed guide for the central macula; swelling here makes reading and faces blurry." },
+    "3": { emoji: "🧠", title: "Anatomical Reference Guide 3: Eye Nerve", desc: "Fixed guide for the optic nerve connecting your eye to your brain." }
   };
 
   const DOCTOR_PINS = {
-    "1": { emoji: "🩸", title: "Pin 1: Microvascular Hemorrhages", desc: "Grad-CAM++ localizes microaneurysms, dot/blot hemorrhages, and neovascular tufts." },
-    "2": { emoji: "💧", title: "Pin 2: Macula / ETDRS Foveal Ring (<500µm)", desc: "Hard exudates or focal leakage within 1 disc diameter trigger CSME risk alerts." },
-    "3": { emoji: "🧠", title: "Pin 3: Optic Disc & Peripapillary Arcades", desc: "Reference landmark for disc diameters (DD) and NVD neovascular screening." }
+    "1": { emoji: "🩸", title: "Anatomical Reference Guide 1: Microvascular Hemorrhages", desc: "Fixed anatomical guide; Grad-CAM++ provides pixel-specific localization of microaneurysms and hemorrhages." },
+    "2": { emoji: "💧", title: "Anatomical Reference Guide 2: Macula / ETDRS Foveal Ring (<500µm)", desc: "Fixed central reference; ETDRS exudate mask and Grad-CAM++ localize foveal involvement." },
+    "3": { emoji: "🧠", title: "Anatomical Reference Guide 3: Optic Disc & Peripapillary Arcades", desc: "Fixed landmark guide for disc diameters (DD) and NVD neovascular screening." }
   };
 
   const RECAPTURE_VOICE =
@@ -220,6 +225,12 @@
     };
     slider.addEventListener("input", update);
     update();
+  }
+
+  function revokeBlobPreview(url) {
+    if (url && typeof url === "string" && url.startsWith("blob:")) {
+      URL.revokeObjectURL(url);
+    }
   }
 
   function triggerBlobDownload(blob, filename) {
@@ -331,9 +342,13 @@
     $("single-results").classList.add("hidden");
     $("single-loading").classList.remove("hidden");
 
+    if (state.singlePreviewIsBlob && state.singlePreviewUrl !== previewUrl) {
+      revokeBlobPreview(state.singlePreviewUrl);
+    }
     state.singleBlob = blob;
     state.singleFilename = filename;
     state.singlePreviewUrl = previewUrl;
+    state.singlePreviewIsBlob = typeof previewUrl === "string" && previewUrl.startsWith("blob:");
     $("sd-raw-img").src = previewUrl;
 
     const params = new URLSearchParams({
@@ -372,7 +387,7 @@
       renderSingleResult(data);
     } catch (err) {
       if (seq !== state.singleReqSeq) return;
-      $("single-quality-msg").textContent = `Could not reach FastAPI (${err.message}). Start backend: uvicorn api:app --port 8000`;
+      $("single-quality-msg").textContent = `Could not reach FastAPI (${err.message}). Start backend with: uvicorn api:app --host 127.0.0.1 --port 8000 and open http://127.0.0.1:8000/ui/`;
       $("single-quality-alert").classList.remove("hidden");
     } finally {
       if (seq === state.singleReqSeq) $("single-loading").classList.add("hidden");
@@ -385,6 +400,7 @@
     const conf = Number(data.calibrated_confidence_pct || 0);
     const csme = data.csme || {};
     const care = data.care_plan || {};
+    const q = data.quality || {};
 
     // --- 1. Populate Patient / Field-Worker View ---
     $("sp-traffic-bar").className = `traffic-banner state-${vis.tl}`;
@@ -413,10 +429,21 @@
     $("sp-pat-when-desc").textContent = vis.patWhenDesc;
 
     // --- 2. Populate Doctor Review View ---
+    const isValidNum = (v) => v != null && v !== "" && typeof v !== "boolean" && Number.isFinite(Number(v));
+    const refProbTxt = isValidNum(data.referable_probability_pct)
+      ? ` • Referable Prob: ${Number(data.referable_probability_pct).toFixed(1)}%`
+      : "";
+    const runtimeParts = [];
+    if (data.runtime_backend) runtimeParts.push(String(data.runtime_backend));
+    if (isValidNum(data.inference_ms)) {
+      runtimeParts.push(`${Math.round(Number(data.inference_ms))} ms`);
+    }
+    const runtimeTxt = runtimeParts.length ? ` • ${runtimeParts.join(" • ")}` : "";
+
     $("sd-traffic-bar").className = `traffic-banner state-${vis.tl}`;
     setTrafficLights("sd", vis.tl);
     $("sd-banner-title").textContent = `${data.stage_name} (${data.referable_dr ? "Referable DR" : "Non-Referable"})`;
-    $("sd-banner-sub").textContent = `${care.triage_urgency} • Blur ${data.quality.blur_score} • Illum ${data.quality.brightness}`;
+    $("sd-banner-sub").textContent = `${care.triage_urgency || data.stage_name || ""}${refProbTxt} • Blur ${q.blur_score ?? "—"} • Illum ${q.brightness ?? "—"}`;
     $("sd-conf-pill").textContent = `Calibrated Conf: ${conf.toFixed(1)}%`;
     $("sd-thresh-pill").textContent = data.low_confidence_flag ? "⚠️ <60% Flagged" : "✓ >=60% Cleared";
     $("sd-thresh-pill").className = `conf-pill ${data.low_confidence_flag ? "badge-warning" : "badge-success"}`;
@@ -429,7 +456,7 @@
 
     updateDoctorOverlayLayer();
 
-    $("sd-quality-chip").textContent = `Blur ${data.quality.blur_score} • Illum ${data.quality.brightness}`;
+    $("sd-quality-chip").textContent = `Blur ${q.blur_score ?? "—"} • Illum ${q.brightness ?? "—"}${runtimeTxt}`;
     $("sd-prob-bars").innerHTML = (data.stage_probabilities || []).map((p) => {
       const isTop = p.stage === stage;
       return `
@@ -518,7 +545,7 @@
       const blob = await fetchSampleAsBlob(p.path);
       await runSingleScreening(blob, p.filename, p.path);
     } catch (err) {
-      $("single-quality-msg").textContent = `Serve workspace over HTTP (python -m http.server 8501) or upload a photo directly. (${err.message})`;
+      $("single-quality-msg").textContent = `Start backend with: uvicorn api:app --host 127.0.0.1 --port 8000 and open http://127.0.0.1:8000/ui/ (${err.message})`;
       $("single-quality-alert").classList.remove("hidden");
     }
   }
@@ -560,7 +587,7 @@
       const resp = await fetch(`${state.apiBase}/api/v1/report/pdf`, { method: "POST", body: fd });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const pdfBlob = await resp.blob();
-      const safeName = ($("pt-name").value || "Patient").replace(/[^A-Za-z0-9_-]+/g, "_");
+      const safeName = ($("pt-name").value || "Patient").replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "Patient";
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
       triggerBlobDownload(pdfBlob, `Retina_Report_${safeName}_${today}.pdf`);
       $("sd-pdf-status").textContent = isCert ? "✅ Certified PDF downloaded" : "✅ Unsigned draft PDF downloaded";
@@ -587,10 +614,20 @@
     $("bi-results").classList.add("hidden");
     $("bi-loading").classList.remove("hidden");
 
+    if (state.biOdPreviewIsBlob && state.biOdPreviewUrl !== odPreview) {
+      revokeBlobPreview(state.biOdPreviewUrl);
+    }
+    if (state.biOsPreviewIsBlob && state.biOsPreviewUrl !== osPreview) {
+      revokeBlobPreview(state.biOsPreviewUrl);
+    }
     state.biOdBlob = odBlob;
     state.biOdName = odName;
+    state.biOdPreviewUrl = odPreview;
+    state.biOdPreviewIsBlob = typeof odPreview === "string" && odPreview.startsWith("blob:");
     state.biOsBlob = osBlob;
     state.biOsName = osName;
+    state.biOsPreviewUrl = osPreview;
+    state.biOsPreviewIsBlob = typeof osPreview === "string" && osPreview.startsWith("blob:");
     $("b-od-raw").src = odPreview;
     $("b-os-raw").src = osPreview;
 
@@ -765,7 +802,7 @@
       const resp = await fetch(`${state.apiBase}/api/v1/report/bilateral-pdf`, { method: "POST", body: fd });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const pdfBlob = await resp.blob();
-      const safeName = ($("bi-pt-name").value || "Patient").replace(/[^A-Za-z0-9_-]+/g, "_");
+      const safeName = ($("bi-pt-name").value || "Patient").replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "Patient";
       const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
       triggerBlobDownload(pdfBlob, `Retina_Bilateral_Report_${safeName}_${today}.pdf`);
       $("b-pdf-status").textContent = isCert ? "✅ Certified Bilateral PDF downloaded" : "✅ Unsigned draft downloaded";
@@ -778,6 +815,7 @@
   async function runCampBatch(filesWithUrls) {
     $("camp-results").classList.add("hidden");
     $("camp-loading").classList.remove("hidden");
+    (state.campFiles || []).forEach((item) => revokeBlobPreview(item && item.previewUrl));
     state.campFiles = filesWithUrls;
 
     const params = new URLSearchParams({
