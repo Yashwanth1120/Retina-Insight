@@ -13,7 +13,7 @@ A local-first clinical decision-support application (FastAPI + Dual-Mode Standal
 - **Bilateral Clinical Screening (OD vs. OS):** simultaneous dual-eye analysis with inter-ocular asymmetry detection ($\Delta = |\text{OD} - \text{OS}|$) and governing eye triage.
 - **ETDRS CSME Macular Risk Engine:** analyzes central foveal ring ($<500\,\mu\text{m}$) and outer macular field ($1.5\,\text{DD}$) with CLAHE green-channel contrast and HSV hard lipid exudate segmentation.
 - **High-Throughput Screening Camp Mode:** bulk ingestion queue (15-case sample batch or multi-image upload), automated quality filtration, epidemiological KPI metrics, and 1-click CSV/ZIP export.
-- **Automated Testing Suite (`tests/`):** headless FastAPI REST microservice (`api.py`) backed by **48** PyTest unit, API, and frontend/Node-VM contract tests.
+- **Automated Testing Suite (`tests/`):** headless FastAPI REST microservice (`api.py`) backed by **52** PyTest unit, API, and frontend/Node-VM contract tests (including live `ensemble_3` inference & PDF verification).
 
 ## Results
 
@@ -88,7 +88,7 @@ streamlit run app.py
 ```bash
 pytest -v
 ```
-Runs **48** automated unit, API, and frontend/Node-VM contract tests across image quality heuristics, gatekeeper error codes, model architectures (`efficientnet_b0`, `convnext_tiny`, `efficientnet_b4`, plus backward-compatible `swin_t` fallback), ONNX inference, CSME detection, PDF report generation with clinician sign-off/override, white-label/Zero-PHI invariants, and all REST/static UI endpoints.
+Runs **52** automated unit, API, and frontend/Node-VM contract tests across image quality heuristics, gatekeeper error codes, model architectures (`efficientnet_b0`, `convnext_tiny`, `efficientnet_b4`, `ensemble_3`, plus backward-compatible `swin_t` fallback), ONNX inference, CSME detection, PDF report generation with clinician sign-off/override, white-label/Zero-PHI invariants, and all REST/static UI endpoints.
 
 ## Modern Multi-Backbone Model Factory & Advanced Training
 
@@ -120,7 +120,7 @@ python evaluate_model.py --data test_images --csv labels.csv --out eval_results
 | `api.py` | FastAPI local microservice with `/ui/` static UI mount, OpenAPI/Swagger docs & zero-PHI headers |
 | `engine.py` | Clinical & algorithmic core engine: model factory, adaptive Ben Graham filter, CSME, offline SOAP & Grad-CAM++ |
 | `train_advanced_retina_models.py` | Advanced training pipeline (ConvNeXt, EfficientNet-B4, Swin-T, Ordinal CORAL, multi-cohort) |
-| `tests/` | Comprehensive PyTest suite (48 automated unit, API & frontend contract tests) |
+| `tests/` | Comprehensive PyTest suite (52 automated unit, API & frontend contract tests) |
 | `test_bilateral_screening.py` | End-to-end 5-scenario bilateral clinical + PDF verification suite |
 | `retina_insight_paper_retraining.ipynb` | Research retraining notebook (15 epochs, 3-way split, scale augmentation, calibration, IDRiD discovery) |
 | `best_retina_model.pth` | Trained EfficientNet-B0 weights (benchmark baseline) |
