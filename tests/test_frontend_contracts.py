@@ -511,3 +511,50 @@ def test_r6_white_label_and_zero_phi_in_frontend(client):
         assert "streamlit" not in lowered, f"Forbidden Streamlit branding in {path}"
         for forbidden_token in ("localStorage", "sessionStorage", "indexedDB", "screening_records.csv"):
             assert forbidden_token not in body, f"Forbidden persistence token {forbidden_token!r} in {path}"
+
+
+# ----------------- R7: DOCTOR WIPE OFFSET (65%) & ENSEMBLE_3 OPTION -----------------
+
+def test_r7_doctor_wipe_initial_65_percent_away_from_pin2(client):
+    """Doctor Review wipe handle initializes at 65% so it does not overlap Pin 2 at left: 50%."""
+    resp = client.get("/ui/")
+    assert resp.status_code == 200
+    doc_tree = _parse_subtree(resp.text, "s-doctor-root")
+    assert doc_tree["html"], "#s-doctor-root missing from /ui/"
+
+    by_id = {
+        el["attrs"]["id"]: el
+        for el in doc_tree["elements"]
+        if "id" in el["attrs"]
+    }
+    assert by_id["sd-wipe-slider"]["attrs"].get("value") == "65"
+    assert by_id["sd-wipe-pct"]["text_str"] == "65%"
+    assert "clip-path: inset(0 35% 0 0)" in (by_id["sd-wipe-top"]["attrs"].get("style") or "")
+    assert "left: 65%" in (by_id["sd-wipe-divider"]["attrs"].get("style") or "")
+
+
+def test_r7_ensemble_3_option_enabled_and_loading_hint(client):
+    """#single-backbone exposes enabled ensemble_3 while keeping efficientnet_b0 selected and swin_t disabled."""
+    html_resp = client.get("/ui/")
+    js_resp = client.get("/ui/app.js")
+    assert html_resp.status_code == 200
+    assert js_resp.status_code == 200
+
+    select_tree = _parse_subtree(html_resp.text, "single-backbone")
+    options = {
+        el["attrs"].get("value"): el
+        for el in select_tree["elements"]
+        if el["tag"] == "option"
+    }
+    assert "ensemble_3" in options
+    assert "disabled" not in options["ensemble_3"]["attrs"]
+    assert "3-Model Calibrated Ensemble" in options["ensemble_3"]["text_str"]
+    assert "selected" in options["efficientnet_b0"]["attrs"]
+    assert "disabled" in options["swin_t"]["attrs"]
+
+    loading_tree = _parse_subtree(html_resp.text, "single-loading-text")
+    assert loading_tree["elements"], "#single-loading-text missing from /ui/"
+
+    fn_body = _extract_js_function_body(js_resp.text, "runSingleScreening")
+    assert '=== "ensemble_3"' in fn_body
+    assert "single-loading-text" in fn_body

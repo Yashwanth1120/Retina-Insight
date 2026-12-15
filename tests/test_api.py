@@ -350,3 +350,51 @@ def test_api_helpers_clinician_whitespace_and_filename():
     assert _resolve_backend_label(object(), False, True, "cpu") == "onnxruntime-cpu"
     assert _resolve_backend_label(None, True, True, "cpu") == "pytorch-cpu"
     assert _safe_pdf_filename("Retina_Report", "!!!").startswith("Retina_Report_Patient_")
+
+
+def test_screen_bilateral_and_pdf_ensemble_3(client, sample_stage_images):
+    """Verifies /screen, /screen-bilateral, and /report/pdf support backbone=ensemble_3 with cached models."""
+    s0 = sample_stage_images[0]
+    s2 = sample_stage_images[2]
+
+    resp = client.post(
+        "/api/v1/screen?backbone=ensemble_3&include_overlay=true&include_csme=false&use_tta=false&use_onnx=true",
+        files={"file": (s2["filename"], s2["bytes"], "image/png")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    prob_sum = sum(p["probability_pct"] for p in body["stage_probabilities"])
+    assert 99.5 <= prob_sum <= 100.5
+    assert body["cam_overlay_base64"]
+    assert body["runtime_backend"].startswith("ensemble-")
+    assert "gradcam" in body["runtime_backend"]
+
+    resp_pt = client.post(
+        "/api/v1/screen?backbone=ensemble_3&include_overlay=false&include_csme=false&use_tta=false&use_onnx=false",
+        files={"file": (s0["filename"], s0["bytes"], "image/png")},
+    )
+    assert resp_pt.status_code == 200
+    body_pt = resp_pt.json()
+    assert body_pt["runtime_backend"].startswith("ensemble-")
+    assert "pytorch" in body_pt["runtime_backend"]
+    assert isinstance(body_pt["referable_dr"], bool)
+
+    bi_resp = client.post(
+        "/api/v1/screen-bilateral?backbone=ensemble_3&include_overlay=false&use_tta=false&use_onnx=true",
+        files={
+            "file_od": (s2["filename"], s2["bytes"], "image/png"),
+            "file_os": (s0["filename"], s0["bytes"], "image/png"),
+        },
+    )
+    assert bi_resp.status_code == 200
+    bi_body = bi_resp.json()
+    assert bi_body["od"]["runtime_backend"].startswith("ensemble-")
+    assert 99.5 <= sum(p["probability_pct"] for p in bi_body["os"]["stage_probabilities"]) <= 100.5
+
+    pdf_resp = client.post(
+        "/api/v1/report/pdf",
+        files={"file": (s2["filename"], s2["bytes"], "image/png")},
+        data={"backbone": "ensemble_3", "patient_name": "Ensemble Verify"},
+    )
+    assert pdf_resp.status_code == 200
+    assert pdf_resp.content.startswith(b"%PDF")

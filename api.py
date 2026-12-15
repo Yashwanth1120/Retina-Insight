@@ -30,6 +30,8 @@ from engine import (
     BENCHMARKS,
     EXTERNAL,
     SUPPORTED_BACKBONES,
+    ENSEMBLE_BACKBONE_ID,
+    ENSEMBLE_BACKBONES,
     CLINICAL_PROTOCOLS,
     DIAGNOSIS_INFO,
     CSME_INFO,
@@ -41,6 +43,7 @@ from engine import (
     get_model_runtime_meta,
     load_inference_system,
     run_inference_engine,
+    run_ensemble_inference_engine,
     generate_cam_overlay,
     detect_macular_edema_risk,
     generate_camp_batch_archive,
@@ -88,6 +91,93 @@ def get_backbone_model(backbone_name: str = "efficientnet_b0"):
     b_info = SUPPORTED_BACKBONES[key]
     target_size = b_info.get("default_resolution", 256)
     return cur_model, cur_cam, target_size, key
+
+
+def _get_ensemble_members() -> dict:
+    """Returns cached member models for ENSEMBLE_BACKBONES without reloading from disk per request."""
+    members = {}
+    device = SYSTEM_STATE.get("device")
+    default_temp = float(SYSTEM_STATE.get("temperature", DEFAULT_TEMPERATURE))
+    for b_key in ENSEMBLE_BACKBONES:
+        try:
+            m, c, res, _ = get_backbone_model(b_key)
+            meta = get_model_runtime_meta(m)
+            if meta.get("backbone") != b_key:
+                continue
+            members[b_key] = {
+                "model": m,
+                "grad_cam": c,
+                "target_size": res,
+                "device": device,
+                "temp": float(meta.get("fitted_temperature", default_temp)),
+            }
+        except Exception:
+            continue
+    if not members:
+        m, c, res, resolved_key = get_backbone_model("efficientnet_b0")
+        meta = get_model_runtime_meta(m)
+        members[resolved_key] = {
+            "model": m,
+            "grad_cam": c,
+            "target_size": res,
+            "device": device,
+            "temp": float(meta.get("fitted_temperature", default_temp)),
+        }
+    return members
+
+
+def _resolve_ensemble_backend_label(ens_meta: dict) -> str:
+    """Formats runtime backend label for multi-backbone ensemble inference."""
+    n = int(ens_meta.get("num_members", 1))
+    engine_mode = "onnx" if ens_meta.get("used_onnx") else "pytorch"
+    cam_suffix = "+gradcam" if ens_meta.get("compute_cam") else ""
+    return f"ensemble-{n} ({engine_mode}{cam_suffix})"
+
+
+def _prepare_backbone_runner(backbone: str, use_onnx: bool):
+    """Builds a closure executing either ensemble_3 or single-backbone inference using cached models."""
+    if str(backbone or "").strip().lower() == ENSEMBLE_BACKBONE_ID:
+        members = _get_ensemble_members()
+
+        def _infer_ensemble(img_bgr, use_tta=True, multi_scale=False, compute_cam=True, framing_invariant=None):
+            proc_rgb, probs, pred_class, heatmap, ens_meta = run_ensemble_inference_engine(
+                img_bgr,
+                members=members,
+                use_tta=use_tta,
+                multi_scale=multi_scale,
+                compute_cam=compute_cam,
+                use_onnx=use_onnx,
+                framing_invariant=framing_invariant,
+                return_meta=True,
+            )
+            return proc_rgb, probs, pred_class, heatmap, _resolve_ensemble_backend_label(ens_meta), ens_meta.get("referable_threshold")
+
+        return _infer_ensemble
+
+    model, grad_cam, target_size, _ = get_backbone_model(backbone)
+    meta = get_model_runtime_meta(model)
+    device = SYSTEM_STATE["device"]
+    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
+    active_ort = meta.get("ort_session") if use_onnx else None
+    ref_thr = meta.get("referable_threshold")
+
+    def _infer_single(img_bgr, use_tta=True, multi_scale=False, compute_cam=True, framing_invariant=None):
+        proc_rgb, probs, pred_class, heatmap = run_inference_engine(
+            model,
+            grad_cam,
+            device,
+            img_bgr,
+            temp=temp,
+            use_tta=use_tta,
+            multi_scale=multi_scale,
+            target_size=target_size,
+            compute_cam=compute_cam,
+            ort_session=active_ort if use_onnx else None,
+            framing_invariant=framing_invariant,
+        )
+        return proc_rgb, probs, pred_class, heatmap, _resolve_backend_label(active_ort, compute_cam, use_tta, device), ref_thr
+
+    return _infer_single
 
 app = FastAPI(
     title="Retina Insight — Clinical Decision Support API",
@@ -467,7 +557,7 @@ async def get_benchmarks():
 async def screen_single_fundus(
     file: UploadFile = File(..., description="Fundus photograph image (.png, .jpg, .jpeg)"),
     scan_id: str = Query("SCAN-001", description="Unique clinic / study accession ID"),
-    backbone: str = Query("efficientnet_b0", description="Backbone architecture (efficientnet_b0, convnext_tiny, efficientnet_b4, swin_t)"),
+    backbone: str = Query("efficientnet_b0", description="Backbone architecture (efficientnet_b0, convnext_tiny, efficientnet_b4, swin_t, ensemble_3)"),
     use_tta: bool = Query(True, description="Enable 4-fold rotational/flip Test-Time Augmentation"),
     multi_scale: bool = Query(False, description="Enable multi-scale center zoom crop ensemble"),
     include_overlay: bool = Query(False, description="Return base64-encoded Grad-CAM++ JPEG overlay"),
@@ -489,26 +579,16 @@ async def screen_single_fundus(
     if not gk["is_valid"]:
         return _gatekeeper_422_response(gk)
 
-    model, grad_cam, target_size, _ = get_backbone_model(backbone)
-    meta = get_model_runtime_meta(model)
-    device = SYSTEM_STATE["device"]
-    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
-    active_ort = meta.get("ort_session") if use_onnx else None
+    infer_fn = _prepare_backbone_runner(backbone, use_onnx=use_onnx)
     compute_cam = bool(include_overlay or include_csme)
 
     def _run_pipeline():
         t_start = time.perf_counter()
-        proc_rgb, probs, pred_class, heatmap = run_inference_engine(
-            model,
-            grad_cam,
-            device,
+        proc_rgb, probs, pred_class, heatmap, backend_label, ref_thr = infer_fn(
             img_bgr,
-            temp=temp,
             use_tta=use_tta,
             multi_scale=multi_scale,
-            target_size=target_size,
             compute_cam=compute_cam,
-            ort_session=active_ort if use_onnx else None,
             framing_invariant=framing_invariant,
         )
         csme_res = detect_macular_edema_risk(
@@ -520,10 +600,9 @@ async def screen_single_fundus(
         )
         csme_b64 = _encode_b64(csme_res["annotated_rgb"]) if include_csme else None
         elapsed_ms = (time.perf_counter() - t_start) * 1000.0
-        backend_label = _resolve_backend_label(active_ort, compute_cam, use_tta, device)
-        return probs, pred_class, csme_res, cam_b64, csme_b64, elapsed_ms, backend_label
+        return probs, pred_class, csme_res, cam_b64, csme_b64, elapsed_ms, backend_label, ref_thr
 
-    probs, pred_class, csme_res, cam_b64, csme_b64, elapsed_ms, backend_label = await asyncio.to_thread(_run_pipeline)
+    probs, pred_class, csme_res, cam_b64, csme_b64, elapsed_ms, backend_label, ref_thr = await asyncio.to_thread(_run_pipeline)
 
     return _build_screen_result(
         scan_id=scan_id,
@@ -531,7 +610,7 @@ async def screen_single_fundus(
         probs=probs,
         pred_class=pred_class,
         csme_res=csme_res,
-        referable_threshold=meta.get("referable_threshold"),
+        referable_threshold=ref_thr,
         cam_b64=cam_b64,
         csme_b64=csme_b64,
         inference_ms=elapsed_ms,
@@ -542,7 +621,7 @@ async def screen_single_fundus(
 async def screen_bilateral(
     file_od: UploadFile = File(..., description="Right Eye (OD — Oculus Dexter) fundus photograph"),
     file_os: UploadFile = File(..., description="Left Eye (OS — Oculus Sinister) fundus photograph"),
-    backbone: str = Query("efficientnet_b0", description="Backbone architecture (efficientnet_b0, convnext_tiny, efficientnet_b4, swin_t)"),
+    backbone: str = Query("efficientnet_b0", description="Backbone architecture (efficientnet_b0, convnext_tiny, efficientnet_b4, swin_t, ensemble_3)"),
     use_tta: bool = Query(True, description="Enable 4-fold Test-Time Augmentation"),
     multi_scale: bool = Query(False, description="Enable multi-scale center crop ensemble"),
     include_overlay: bool = Query(False, description="Return base64-encoded Grad-CAM++ JPEG overlays"),
@@ -578,25 +657,17 @@ async def screen_bilateral(
             headers={"X-Gatekeeper-Error-Code": str(failed_code)},
         )
 
-    model, grad_cam, target_size, _ = get_backbone_model(backbone)
-    meta = get_model_runtime_meta(model)
-    device = SYSTEM_STATE["device"]
-    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
-    active_ort = meta.get("ort_session") if use_onnx else None
+    infer_fn = _prepare_backbone_runner(backbone, use_onnx=use_onnx)
 
     def _run_bilateral():
         t0 = time.perf_counter()
-        proc_od, probs_od, pred_od, cam_od = run_inference_engine(
-            model, grad_cam, device, img_bgr_od, temp=temp, use_tta=use_tta,
-            multi_scale=multi_scale, target_size=target_size, compute_cam=include_overlay,
-            ort_session=active_ort if use_onnx else None,
+        proc_od, probs_od, pred_od, cam_od, backend_label, ref_thr = infer_fn(
+            img_bgr_od, use_tta=use_tta, multi_scale=multi_scale, compute_cam=include_overlay,
         )
         t_od_ms = (time.perf_counter() - t0) * 1000.0
         t1 = time.perf_counter()
-        proc_os, probs_os, pred_os, cam_os = run_inference_engine(
-            model, grad_cam, device, img_bgr_os, temp=temp, use_tta=use_tta,
-            multi_scale=multi_scale, target_size=target_size, compute_cam=include_overlay,
-            ort_session=active_ort if use_onnx else None,
+        proc_os, probs_os, pred_os, cam_os, backend_label, ref_thr = infer_fn(
+            img_bgr_os, use_tta=use_tta, multi_scale=multi_scale, compute_cam=include_overlay,
         )
         t_os_ms = (time.perf_counter() - t1) * 1000.0
 
@@ -604,11 +675,12 @@ async def screen_bilateral(
         csme_os = detect_macular_edema_risk(img_bgr_os, heatmap=(cam_os if include_overlay else None), dr_stage=pred_os)
         cam_od_b64 = _encode_b64(generate_cam_overlay(proc_od, cam_od)) if include_overlay else None
         cam_os_b64 = _encode_b64(generate_cam_overlay(proc_os, cam_os)) if include_overlay else None
-        return probs_od, pred_od, csme_od, cam_od_b64, t_od_ms, probs_os, pred_os, csme_os, cam_os_b64, t_os_ms
+        return probs_od, pred_od, csme_od, cam_od_b64, t_od_ms, probs_os, pred_os, csme_os, cam_os_b64, t_os_ms, backend_label, ref_thr
 
     (
         probs_od, pred_od, csme_od, cam_od_b64, t_od_ms,
         probs_os, pred_os, csme_os, cam_os_b64, t_os_ms,
+        backend_label, ref_thr,
     ) = await asyncio.to_thread(_run_bilateral)
 
     overall_stage = max(pred_od, pred_os)
@@ -628,9 +700,6 @@ async def screen_bilateral(
         asym_class = f"CLINICAL RED FLAG: Marked Inter-Ocular Asymmetry (Δ = {diff} Stages)"
         red_flag = True
         action = "Urgent vitreo-retinal consultation. Recommend carotid duplex Doppler ultrasonography to rule out ocular ischemic syndrome."
-
-    backend_label = _resolve_backend_label(active_ort, include_overlay, use_tta, device)
-    ref_thr = meta.get("referable_threshold")
 
     res_od = _build_screen_result(
         scan_id="OD-RightEye", gk=gk_od, probs=probs_od, pred_class=pred_od, csme_res=csme_od,
@@ -800,22 +869,11 @@ async def export_single_pdf(
     contents = await file.read()
     img_bgr = _decode_image_bytes(contents)
 
-    model, grad_cam, target_size, _ = get_backbone_model(backbone)
-    meta = get_model_runtime_meta(model)
-    device = SYSTEM_STATE["device"]
-    temp = float(meta.get("fitted_temperature", SYSTEM_STATE["temperature"]))
-    active_ort = meta.get("ort_session")
+    infer_fn = _prepare_backbone_runner(backbone, use_onnx=True)
 
     def _build_pdf():
-        proc_rgb, probs, pred_class, heatmap = run_inference_engine(
-            model,
-            grad_cam,
-            device,
-            img_bgr,
-            temp=temp,
-            use_tta=True,
-            target_size=target_size,
-            ort_session=active_ort,
+        proc_rgb, probs, pred_class, heatmap, _, _ = infer_fn(
+            img_bgr, use_tta=True, compute_cam=True,
         )
         conf = float(probs[pred_class] * 100)
         csme_res = detect_macular_edema_risk(img_bgr, heatmap=heatmap, dr_stage=pred_class)

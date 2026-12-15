@@ -133,6 +133,7 @@
                   <option value="efficientnet_b0" selected>EfficientNet-B0 (256px • Calibrated)</option>
                   <option value="convnext_tiny">ConvNeXt-Tiny (512px)</option>
                   <option value="efficientnet_b4">EfficientNet-B4 (380px)</option>
+                  <option value="ensemble_3">3-Model Calibrated Ensemble (ConvNeXt + B4 + B0)</option>
                   <option value="swin_t" disabled>Swin-T Transformer (Phase-II Planned)</option>
                 </select>
               </div>
@@ -193,7 +194,7 @@
 
       <!-- Loading Indicator -->
       <div id="single-loading" class="loading-bar hidden">
-        <span class="spinner"></span> Checking photo clarity, running AI screening, Grad-CAM++, and macular risk…
+        <span class="spinner"></span> <span id="single-loading-text">Checking photo clarity, running AI screening, Grad-CAM++, and macular risk…</span>
       </div>
 
       <!-- Plain Recapture Instructions Card (Shown on Quality Rejection / HTTP 422) -->
@@ -422,16 +423,16 @@
                     <span class="eye-box-label">🔍 Patient Fundus Wipe</span>
                     <div class="wipe-slider-wrap">
                       <label for="sd-wipe-slider">Wipe:</label>
-                      <input id="sd-wipe-slider" type="range" min="0" max="100" value="55" />
-                      <span id="sd-wipe-pct" class="mono-pct">55%</span>
+                      <input id="sd-wipe-slider" type="range" min="0" max="100" value="65" />
+                      <span id="sd-wipe-pct" class="mono-pct">65%</span>
                     </div>
                   </div>
                   <div class="wipe-viewport">
                     <img id="sd-overlay-img" class="wipe-base-img" alt="Grad-CAM++ or ETDRS overlay" />
-                    <div id="sd-wipe-top" class="wipe-top-layer" style="clip-path: inset(0 45% 0 0);">
+                    <div id="sd-wipe-top" class="wipe-top-layer" style="clip-path: inset(0 35% 0 0);">
                       <img id="sd-raw-img" alt="Original retinal photograph" />
                     </div>
-                    <div id="sd-wipe-divider" class="wipe-divider" style="left: 55%;"><span class="wipe-handle">↔</span></div>
+                    <div id="sd-wipe-divider" class="wipe-divider" style="left: 65%;"><span class="wipe-handle">↔</span></div>
                     <button type="button" class="lesion-pin pin-red ref-guide-pin sd-pin" data-pin="1" style="top: 32%; left: 33%;" title="Static Anatomical Reference Guide 1 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 1 (Fixed Landmark — Not AI Detector)">1</button>
                     <button type="button" class="lesion-pin pin-amber ref-guide-pin sd-pin" data-pin="2" style="top: 52%; left: 50%;" title="Static Anatomical Reference Guide 2 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 2 (Fixed Landmark — Not AI Detector)">2</button>
                     <button type="button" class="lesion-pin pin-green ref-guide-pin sd-pin" data-pin="3" style="top: 47%; left: 74%;" title="Static Anatomical Reference Guide 3 (Fixed Landmark — Not AI Detector)" aria-label="Static Anatomical Reference Guide 3 (Fixed Landmark — Not AI Detector)">3</button>

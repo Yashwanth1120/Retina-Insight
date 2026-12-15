@@ -463,3 +463,44 @@ def test_evaluate_model_temperature_precedence(tmp_path):
     custom_temp.write_text("1.65\n", encoding="utf-8")
     t_explicit = resolve_eval_temperature({"fitted_temperature": 1.425}, temp_path=str(custom_temp))
     assert abs(t_explicit - 1.65) < 1e-6
+
+
+def test_run_ensemble_inference_engine_and_fallback(loaded_system, sample_stage_images):
+    """Verifies ensemble_3 soft voting, Grad-CAM++ attribution, and fallback when members are absent."""
+    from engine import ENSEMBLE_BACKBONES, run_ensemble_inference_engine
+
+    assert ENSEMBLE_BACKBONES == ("convnext_tiny", "efficientnet_b4", "efficientnet_b0")
+    img_bgr = sample_stage_images[2]["bgr"]
+
+    # Fallback case: only efficientnet_b0 provided in members -> skips absent members cleanly
+    fallback_members = {
+        "efficientnet_b0": (loaded_system["model"], loaded_system["grad_cam"]),
+    }
+    proc_fb, probs_fb, pred_fb, hm_fb, meta_fb = run_ensemble_inference_engine(
+        img_bgr,
+        members=fallback_members,
+        use_tta=False,
+        compute_cam=True,
+        use_onnx=True,
+        return_meta=True,
+    )
+    assert np.isclose(np.sum(probs_fb), 1.0, atol=1e-4)
+    assert 0 <= pred_fb <= 4
+    assert hm_fb.max() > 0.0
+    assert proc_fb.shape[:2] == hm_fb.shape[:2]
+    assert meta_fb["members"] == ["efficientnet_b0"]
+
+    # Full available ensemble execution
+    proc_rgb, probs, pred_class, heatmap, ens_meta = run_ensemble_inference_engine(
+        img_bgr,
+        use_tta=False,
+        compute_cam=True,
+        use_onnx=True,
+        return_meta=True,
+    )
+    assert np.isclose(np.sum(probs), 1.0, atol=1e-4)
+    assert pred_class == int(np.argmax(probs))
+    assert heatmap.max() > 0.0
+    assert proc_rgb.shape[:2] == heatmap.shape[:2]
+    assert ens_meta["num_members"] >= 1
+    assert ens_meta["primary_backbone"] in ENSEMBLE_BACKBONES

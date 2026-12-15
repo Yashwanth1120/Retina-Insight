@@ -798,6 +798,9 @@ SUPPORTED_BACKBONES = {
     }
 }
 
+ENSEMBLE_BACKBONE_ID = "ensemble_3"
+ENSEMBLE_BACKBONES = ("convnext_tiny", "efficientnet_b4", "efficientnet_b0")
+
 _PREPROCESS = transforms.Compose([
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
@@ -1134,6 +1137,134 @@ def run_inference_engine(
         pred_class = int(probs.argmax())
 
     return proc_rgb, probs, int(pred_class), heatmap
+
+
+def _resolve_ensemble_entries(members=None, backbones=ENSEMBLE_BACKBONES, use_onnx=True):
+    """Collects non-duplicate, locally available ensemble member entries with fallback to efficientnet_b0."""
+    entries = []
+    seen_backbones = set()
+
+    def _add_entry(expected_key, model, grad_cam, dev=None, res=None, temp=None):
+        meta = get_model_runtime_meta(model)
+        actual_key = meta.get("backbone", expected_key)
+        # Skip fallback duplicates (e.g. missing weights falling back to efficientnet_b0)
+        if actual_key != expected_key or actual_key in seen_backbones:
+            return
+        seen_backbones.add(actual_key)
+        b_info = SUPPORTED_BACKBONES.get(actual_key, {})
+        entries.append({
+            "backbone": actual_key,
+            "model": model,
+            "grad_cam": grad_cam,
+            "device": dev if dev is not None else next(model.parameters()).device,
+            "target_size": int(res if res is not None else b_info.get("default_resolution", 256)),
+            "temp": float(temp if temp is not None else meta.get("fitted_temperature", DEFAULT_TEMPERATURE)),
+            "ort_session": meta.get("ort_session") if use_onnx else None,
+            "referable_threshold": meta.get("referable_threshold"),
+        })
+
+    for b_key in backbones:
+        if members is not None:
+            if b_key not in members:
+                continue
+            item = members[b_key]
+            if isinstance(item, dict):
+                _add_entry(
+                    b_key,
+                    item["model"],
+                    item.get("grad_cam"),
+                    dev=item.get("device"),
+                    res=item.get("target_size"),
+                    temp=item.get("temp"),
+                )
+            elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                _add_entry(b_key, item[0], item[1])
+        else:
+            try:
+                m, cam, t_val, _, dev = load_inference_system(backbone=b_key, use_onnx=use_onnx)
+                _add_entry(b_key, m, cam, dev=dev, temp=t_val)
+            except Exception:
+                continue
+
+    if not entries:
+        m, cam, t_val, _, dev = load_inference_system(backbone="efficientnet_b0", use_onnx=use_onnx)
+        _add_entry("efficientnet_b0", m, cam, dev=dev, temp=t_val)
+
+    return entries
+
+
+def run_ensemble_inference_engine(
+    img_bgr,
+    members=None,
+    backbones=ENSEMBLE_BACKBONES,
+    use_tta=True,
+    multi_scale=False,
+    compute_cam=True,
+    use_onnx=True,
+    framing_invariant=None,
+    return_meta=False,
+):
+    """
+    Runs soft-voting calibrated inference across available members in ENSEMBLE_BACKBONES.
+    Uses ONNX Runtime when available while preserving Grad-CAM++ attribution on the primary
+    backbone (convnext_tiny when present, or the first valid member).
+    """
+    entries = _resolve_ensemble_entries(members=members, backbones=backbones, use_onnx=use_onnx)
+    prob_list = []
+    ref_thresholds = []
+    onnx_members = 0
+    primary_rgb = None
+    primary_heatmap = None
+    primary_backbone = None
+
+    for idx, entry in enumerate(entries):
+        want_cam = bool(compute_cam and idx == 0)
+        active_ort = entry["ort_session"] if use_onnx else None
+        if active_ort is not None:
+            onnx_members += 1
+
+        m_rgb, m_probs, _, m_hm = run_inference_engine(
+            entry["model"],
+            entry["grad_cam"] if want_cam else None,
+            entry["device"],
+            img_bgr,
+            temp=entry["temp"],
+            use_tta=use_tta,
+            multi_scale=multi_scale,
+            target_size=entry["target_size"],
+            compute_cam=want_cam,
+            ort_session=active_ort,
+            framing_invariant=framing_invariant,
+        )
+        prob_list.append(np.asarray(m_probs, dtype=np.float64))
+        if entry["referable_threshold"] is not None:
+            ref_thresholds.append(float(entry["referable_threshold"]))
+        if idx == 0:
+            primary_rgb = m_rgb
+            primary_heatmap = m_hm
+            primary_backbone = entry["backbone"]
+
+    mean_probs = np.mean(prob_list, axis=0)
+    prob_sum = float(np.sum(mean_probs))
+    if prob_sum > 0:
+        probs = (mean_probs / prob_sum).astype(np.float32)
+    else:
+        probs = np.full(NUM_CLASSES, 1.0 / NUM_CLASSES, dtype=np.float32)
+    pred_class = int(np.argmax(probs))
+
+    if not return_meta:
+        return primary_rgb, probs, pred_class, primary_heatmap
+
+    ens_meta = {
+        "members": [e["backbone"] for e in entries],
+        "num_members": len(entries),
+        "primary_backbone": primary_backbone,
+        "used_onnx": bool(use_onnx and onnx_members > 0),
+        "onnx_members": onnx_members,
+        "compute_cam": bool(compute_cam),
+        "referable_threshold": float(np.mean(ref_thresholds)) if ref_thresholds else None,
+    }
+    return primary_rgb, probs, pred_class, primary_heatmap, ens_meta
 
 
 # ----------------- CLINICAL NOTES ENGINE -----------------

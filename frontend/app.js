@@ -336,8 +336,20 @@
     $("single-profile-badge").textContent = `Linked: Case ${Number(presetKey) + 1}`;
   }
 
+  const DEFAULT_SINGLE_LOADING_MSG =
+    "Checking photo clarity, running AI screening, Grad-CAM++, and macular risk…";
+  const ENSEMBLE_LOADING_MSG =
+    "Running 3-model ensemble (ConvNeXt-512 + EffNet-B4 + EffNet-B0)… (~3x slower on CPU)";
+
   async function runSingleScreening(blob, filename, previewUrl) {
     const seq = ++state.singleReqSeq;
+    const selectedBackbone = $("single-backbone").value;
+    const loadingTextEl = $("single-loading-text");
+    if (loadingTextEl) {
+      loadingTextEl.textContent = selectedBackbone === "ensemble_3"
+        ? ENSEMBLE_LOADING_MSG
+        : DEFAULT_SINGLE_LOADING_MSG;
+    }
     $("single-quality-alert").classList.add("hidden");
     $("single-results").classList.add("hidden");
     $("single-loading").classList.remove("hidden");
@@ -353,7 +365,7 @@
 
     const params = new URLSearchParams({
       scan_id: filename,
-      backbone: $("single-backbone").value,
+      backbone: selectedBackbone,
       use_tta: $("single-tta").checked ? "true" : "false",
       multi_scale: $("single-multiscale").checked ? "true" : "false",
       include_overlay: "true",
@@ -390,7 +402,10 @@
       $("single-quality-msg").textContent = `Could not reach FastAPI (${err.message}). Start backend with: uvicorn api:app --host 127.0.0.1 --port 8000 and open http://127.0.0.1:8000/ui/`;
       $("single-quality-alert").classList.remove("hidden");
     } finally {
-      if (seq === state.singleReqSeq) $("single-loading").classList.add("hidden");
+      if (seq === state.singleReqSeq) {
+        $("single-loading").classList.add("hidden");
+        if (loadingTextEl) loadingTextEl.textContent = DEFAULT_SINGLE_LOADING_MSG;
+      }
     }
   }
 
