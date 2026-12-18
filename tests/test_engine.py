@@ -504,3 +504,32 @@ def test_run_ensemble_inference_engine_and_fallback(loaded_system, sample_stage_
     assert proc_rgb.shape[:2] == heatmap.shape[:2]
     assert ens_meta["num_members"] >= 1
     assert ens_meta["primary_backbone"] in ENSEMBLE_BACKBONES
+
+
+def test_gatekeeper_rejects_warm_landscape_sunset_clutter(sample_stage_images):
+    """Verifies textured red/orange sunset landscapes fail as not_an_eye while cropped retinas still pass."""
+    from engine import evaluate_gatekeeper
+
+    # Synthetic warm red-orange sunset with sharp dark branches/horizon clutter
+    h, w = 512, 512
+    sunset = np.zeros((h, w, 3), dtype=np.uint8)
+    for y in range(h):
+        t = y / (h - 1)
+        sunset[y, :] = [int(20 + 40 * t), int(50 + 120 * t), int(185 + 65 * (1 - abs(t - 0.5)))]
+    cv2.circle(sunset, (200, 320), 40, (190, 240, 255), -1)
+    for k in range(24):
+        y0 = 100 + k * 15
+        cv2.line(sunset, (20, y0), (490, y0 + (8 if k % 2 == 0 else -8)), (15, 22, 75), 3)
+    cv2.line(sunset, (260, 500), (190, 120), (12, 16, 40), 6)
+
+    gk_sunset = evaluate_gatekeeper(sunset)
+    assert gk_sunset["is_valid"] is False
+    assert gk_sunset["error_code"] == "not_an_eye"
+
+    # Borderless tight center-cropped retina must still pass
+    base = sample_stage_images[0]["bgr"]
+    bh, bw = base.shape[:2]
+    tight_crop = base[int(bh * 0.18):int(bh * 0.82), int(bw * 0.18):int(bw * 0.82)]
+    gk_crop = evaluate_gatekeeper(tight_crop)
+    assert gk_crop["is_valid"] is True
+    assert gk_crop["error_code"] == "ok"

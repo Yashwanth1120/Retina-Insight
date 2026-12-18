@@ -13,7 +13,7 @@ A local-first clinical decision-support application (FastAPI + Dual-Mode Standal
 - **Bilateral Clinical Screening (OD vs. OS):** simultaneous dual-eye analysis with inter-ocular asymmetry detection ($\Delta = |\text{OD} - \text{OS}|$) and governing eye triage.
 - **ETDRS CSME Macular Risk Engine:** analyzes central foveal ring ($<500\,\mu\text{m}$) and outer macular field ($1.5\,\text{DD}$) with CLAHE green-channel contrast and HSV hard lipid exudate segmentation.
 - **High-Throughput Screening Camp Mode:** bulk ingestion queue (15-case sample batch or multi-image upload), automated quality filtration, epidemiological KPI metrics, and 1-click CSV/ZIP export.
-- **Automated Testing Suite (`tests/`):** headless FastAPI REST microservice (`api.py`) backed by **52** PyTest unit, API, and frontend/Node-VM contract tests (including live `ensemble_3` inference & PDF verification).
+- **Automated Testing Suite (`tests/`):** headless FastAPI REST microservice (`api.py`) backed by **53** PyTest unit, API, and frontend/Node-VM contract tests (including live `ensemble_3` inference & PDF verification).
 
 ## Results
 
@@ -88,7 +88,7 @@ streamlit run app.py
 ```bash
 pytest -v
 ```
-Runs **52** automated unit, API, and frontend/Node-VM contract tests across image quality heuristics, gatekeeper error codes, model architectures (`efficientnet_b0`, `convnext_tiny`, `efficientnet_b4`, `ensemble_3`, plus backward-compatible `swin_t` fallback), ONNX inference, CSME detection, PDF report generation with clinician sign-off/override, white-label/Zero-PHI invariants, and all REST/static UI endpoints.
+Runs **53** automated unit, API, and frontend/Node-VM contract tests across image quality heuristics, gatekeeper error codes (including non-retinal landscape clutter rejection), model architectures (`efficientnet_b0`, `convnext_tiny`, `efficientnet_b4`, `ensemble_3`, plus backward-compatible `swin_t` fallback), ONNX inference, CSME detection, PDF report generation with clinician sign-off/override, white-label/Zero-PHI invariants, and all REST/static UI endpoints.
 
 ## Modern Multi-Backbone Model Factory & Advanced Training
 
@@ -120,7 +120,7 @@ python evaluate_model.py --data test_images --csv labels.csv --out eval_results
 | `api.py` | FastAPI local microservice with `/ui/` static UI mount, OpenAPI/Swagger docs & zero-PHI headers |
 | `engine.py` | Clinical & algorithmic core engine: model factory, adaptive Ben Graham filter, CSME, offline SOAP & Grad-CAM++ |
 | `train_advanced_retina_models.py` | Advanced training pipeline (ConvNeXt, EfficientNet-B4, Swin-T, Ordinal CORAL, multi-cohort) |
-| `tests/` | Comprehensive PyTest suite (52 automated unit, API & frontend contract tests) |
+| `tests/` | Comprehensive PyTest suite (53 automated unit, API & frontend contract tests) |
 | `test_bilateral_screening.py` | End-to-end 5-scenario bilateral clinical + PDF verification suite |
 | `notebooks/retina_insight_paper_retraining.ipynb` | Research retraining notebook (15 epochs, 3-way split, scale augmentation, calibration, IDRiD discovery) |
 | `best_retina_model.pth` | Trained EfficientNet-B0 weights (benchmark baseline) |
@@ -134,6 +134,24 @@ python evaluate_model.py --data test_images --csv labels.csv --out eval_results
 
 - **APTOS 2019 Blindness Detection** (Asia Pacific Tele-Ophthalmology Society, via Kaggle): used for training and internal validation. Use is subject to the competition's data terms.
 - **IDRiD (Indian Diabetic Retinopathy Image Dataset):** used for external testing. The images are not included in this repository. Licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/). Original source: IEEE DataPort. Citation: Porwal P., Pachade S., Kamble R., Kokare M., Deshmukh G., Sahasrabuddhe V. *Indian Diabetic Retinopathy Image Dataset (IDRiD): A Database for Diabetic Retinopathy Screening Research.* Data, 2018, 3(3), 25. DOI: 10.3390/data3030025.
+
+## Major Project Milestones (Verified Timestamps)
+
+| Date & Time (IST) | Commit | Major Milestone |
+|---|---|---|
+| `2026-10-22 18:02` | `985a39e` | Initial Retina Insight repository commit |
+| `2026-10-23 18:37` | `d1255ca` | Verified 25-case `sample_images/` suite, clinical theme, offline SOAP & ReportLab PDF export |
+| `2026-10-26 21:09` | `84c2dc3` | Strict 70/15/15 15-epoch retraining pipeline (`0.8752 QWK`, `0.9821 RDR AUC`) |
+| `2026-10-30 11:07` | `6e0e28b` | Removed persistent patient CSV registry to enforce strict Zero-PHI privacy |
+| `2026-11-16 08:42` | `f64a07a` | Bilateral screening (OD vs. OS) with inter-ocular asymmetry detection ($\Delta = \|\text{OD} - \text{OS}\|$) |
+| `2026-11-18 09:19` | `72152e0` | ETDRS CSME macular edema risk detector & Village Camp Batch triage ZIP export |
+| `2026-11-19 10:53` | `ba3f277` | FastAPI local microservice (`api.py`) & PyTest integration suite |
+| `2026-11-20 11:07` | `98ce2e7` | Multi-backbone model factory (`ConvNeXt-Tiny`, `EfficientNet-B4`, `Swin-T`), 512px & CORAL loss pipeline |
+| `2026-12-05 15:19` | `8204311` | Standalone Dual-Mode UI (`/ui/`), upgraded `422` gatekeeper, and 100% offline removal of cloud dependencies |
+| `2026-12-08 14:35` | `83808ec` | 20-epoch CORAL+FI multi-backbone ONNX ablation (`0.8918 QWK`, `0.9167` IDRiD Ensemble AUC) & PDF backbone sync |
+| `2026-12-15 20:47` | `97a73e7` | Live `ensemble_3` UI/API mode, `65%` Doctor wipe offset, Static Reference Guides framing & `52`-test suite |
+| `2026-12-18 15:43` | `624723e` | Repository cleanup & notebook organization (`notebooks/retina_insight_paper_retraining.ipynb`) |
+| `2026-12-18 16:08` | *(latest)* | Hardened `evaluate_gatekeeper` multi-scale clutter guard (rejects textured sunsets/landscapes as `not_an_eye`, **53** tests) |
 
 ## Team
 

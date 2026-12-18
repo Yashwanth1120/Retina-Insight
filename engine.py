@@ -282,6 +282,11 @@ def _analyze_fundus_fov_and_anatomy(image, min_fov_coverage=0.15):
     glare_ratio = float(np.mean(glare_mask[eroded]))
     mean_brightness = float(np.mean(gray[fov_mask]))
     fov_std_gray = float(np.std(gray[eroded]))
+    corners_gray = np.concatenate([
+        gray[:24, :24].ravel(), gray[:24, -24:].ravel(),
+        gray[-24:, :24].ravel(), gray[-24:, -24:].ravel(),
+    ])
+    corner_mean = float(np.mean(corners_gray))
 
     # FOV validity check (allows both circular-masked scans and borderless square retinal crops)
     is_masked_fov = fov_coverage < 0.92
@@ -298,6 +303,14 @@ def _analyze_fundus_fov_and_anatomy(image, min_fov_coverage=0.15):
         and retinal_ratio >= (0.50 if not is_masked_fov else 0.40)
     )
     not_random_noise = not (noise_ratio > 180.0 and lap_in > 2500.0)
+    unvignetted_full_frame = (not is_masked_fov) and corner_mean >= 20.0
+    # Real fundus tissue is smooth parenchymal tissue with thin vessels; outdoor foliage/sand/clutter
+    # drives sharp multi-scale Laplacian variance and excessive black-hat density well beyond retinal bounds.
+    not_landscape_clutter = not (
+        lap_in > 650.0
+        or lap_smooth > 14.0
+        or (unvignetted_full_frame and vessel_energy > 19.5)
+    )
     has_vascular_detail = (vessel_energy >= (2.5 if not is_masked_fov else 1.5)) and (vessel_p95 >= 5.0)
     # Allow heavily out-of-focus masked fundus scans (with natural optic-disc/macular shading) to reach the blur check
     has_retinal_structure = has_vascular_detail or (is_masked_fov and fov_std_gray >= 6.0)
@@ -305,14 +318,14 @@ def _analyze_fundus_fov_and_anatomy(image, min_fov_coverage=0.15):
     # Composite lightweight Fundus likelihood score [0, 1]
     score_color = min(1.0, max(0.0, retinal_ratio / 0.80)) * (1.0 if (r_mean > b_mean and r_mean >= g_mean) else 0.2)
     score_fov = 1.0 if fov_valid else 0.2
-    score_vessel = min(1.0, vessel_energy / 8.0) if has_retinal_structure else 0.1
+    score_vessel = min(1.0, vessel_energy / 8.0) if (has_retinal_structure and not_landscape_clutter) else 0.1
     score_coherence = 1.0 if not_random_noise else 0.0
     fundus_score = round(float(0.35 * score_color + 0.25 * score_fov + 0.25 * score_vessel + 0.15 * score_coherence), 3)
 
     checks = {
         "fov_valid": bool(fov_valid),
         "color_valid": bool(color_valid),
-        "structure_valid": bool(has_retinal_structure),
+        "structure_valid": bool(has_retinal_structure and not_landscape_clutter),
         "coherence_valid": bool(not_random_noise),
     }
 
@@ -337,6 +350,22 @@ def _analyze_fundus_fov_and_anatomy(image, min_fov_coverage=0.15):
             "is_fundus": False,
             "error_code": "not_an_eye",
             "message": "Image does not look like a fundus photograph (unstructured high-frequency noise detected).",
+            "fov_coverage": round(fov_coverage, 4),
+            "fov_circularity": round(fov_circularity, 3),
+            "glare_ratio": round(glare_ratio, 4),
+            "fundus_score": fundus_score,
+            "brightness": round(mean_brightness, 2),
+            "checks": checks,
+        }
+
+    if not not_landscape_clutter:
+        return {
+            "is_fundus": False,
+            "error_code": "not_an_eye",
+            "message": (
+                f"Image rejected: non-retinal texture clutter detected "
+                f"(lap={lap_in:.1f}, smooth_lap={lap_smooth:.1f}, structure={vessel_energy:.2f})."
+            ),
             "fov_coverage": round(fov_coverage, 4),
             "fov_circularity": round(fov_circularity, 3),
             "glare_ratio": round(glare_ratio, 4),
