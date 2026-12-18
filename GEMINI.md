@@ -19,14 +19,14 @@ This workspace memory file applies to all conversations working in `D:/Yashwanth
 - **Production Artifacts & Recent Performance:**
   - `best_retina_model.pth` (`16,357,883` bytes): EfficientNet-B0 with 5-class dropout+linear head; `temperature.txt` = `1.378163456916809` (`T = 1.3782`).
   - `check_samples.py` (4-fold TTA): `100.00%` (25/25), QWK `1.0000`, Referable DR sensitivity `100.0%` (15/15) and specificity `100.0%` (10/10), `25/25` Grad-CAM++ overlays.
-  - **15-Epoch Research Retraining (`retina_insight_paper_retraining.ipynb`):** Held-out 550-scan APTOS test split achieved QWK `0.8752`, Referable DR AUC `0.9821`, Within-1-Stage Concordance `95.64%`, ECE `6.20%` (`T = 1.4146`).
+  - **15-Epoch Research Retraining (`notebooks/retina_insight_paper_retraining.ipynb`):** Held-out 550-scan APTOS test split achieved QWK `0.8752`, Referable DR AUC `0.9821`, Within-1-Stage Concordance `95.64%`, ECE `6.20%` (`T = 1.4146`).
 - **Workspace File Map:**
   - `frontend/` — Standalone Dual-Mode HTML/CSS/JS UI served cleanly at `/ui/` by `api.py` (Patient / Field-Worker View + Doctor Review View, voice guidance, Camp Batch UI).
   - `app.py` — Optional local Streamlit clinical UI (Single Fundus Scan, Bilateral OD vs. OS, Screening Camp Batch, `@st.fragment` explorers, location-based hospital finder, PDF export).
   - `engine.py` — Core ML, upgraded Fundus vs. Non-Fundus/FOV/glare/blur gatekeeper (`evaluate_gatekeeper`), Ben Graham filter (`fast_ben_graham`), `GradCAM` & `GradCAMPlusPlus`, `generate_cam_overlay`, CSME/macular exudate risk, Temperature Scaling + `<60%` uncertainty flag, ICO care pathways, 100% offline SOAP notes, ReportLab PDF & camp ZIP exporters.
   - `api.py` — FastAPI v2.5.0 local service exposing `/`, `/ui/`, `/sample_images/`, `/health`, `/api/v1/benchmarks`, `/api/v1/screen`, `/api/v1/screen-bilateral`, `/api/v1/screen-batch`, `/api/v1/report/pdf`, `/api/v1/report/bilateral-pdf`, `/api/v1/report/camp-archive`.
   - `train_advanced_retina_models.py` — Multi-backbone (`efficientnet_b0`, `efficientnet_b4`, `convnext_small`/`convnext_tiny`, `swin_t`), 512px, CORAL/CE training pipeline.
-  - `evaluate_model.py`, `check_samples.py`, `test_bilateral_screening.py`, `tests/` (`37` unit/API tests).
+  - `evaluate_model.py`, `check_samples.py`, `test_bilateral_screening.py`, `tests/` (`52` unit/API/contract tests).
   - `Major project documents/` — Uncommitted local backup (`.gitignored`) holding the 37-page `.docx`/`.pdf` reports, handbooks, and diagrams from the B.Tech guidance session.
 
 ## 3. Strict Non-Negotiable Project Rules (From B.Tech Guidance History)

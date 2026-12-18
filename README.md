@@ -42,7 +42,7 @@ Across a strict 3-way stratified APTOS partition (70% train / 15% val / 15% stri
 ### Progression from Initial Baselines (5-Epoch & 15-Epoch)
 
 1. **5-Epoch Baseline (`best_retina_model.pth`, `T = 1.3782`):** Initial APTOS 80/20 split achieved `78.0%` val accuracy, `0.8864` QWK, `2.53%` val ECE, and only `27.2%` accuracy / `0.470` QWK / `0.881` RDR AUC on external IDRiD (`25.7%` ECE) due to domain/FOV shift.
-2. **15-Epoch Research Retraining (`retina_insight_paper_retraining.ipynb`, `n = 550` test):** Strict 70/15/15 split with scale/rotation augmentation achieved `77.45%` accuracy, `95.64%` within-1-stage concordance, `0.8752` QWK, `0.9821` RDR AUC, and `6.20%` ECE (`T = 1.4146`).
+2. **15-Epoch Research Retraining (`notebooks/retina_insight_paper_retraining.ipynb`, `n = 550` test):** Strict 70/15/15 split with scale/rotation augmentation achieved `77.45%` accuracy, `95.64%` within-1-stage concordance, `0.8752` QWK, `0.9821` RDR AUC, and `6.20%` ECE (`T = 1.4146`).
 3. **20-Epoch CORAL + Framing-Invariant Multi-Backbone (Current):** Adding Ordinal CORAL loss, framing-invariant retinal cropping, and higher-resolution `ConvNeXt-Tiny (512px)` / `EfficientNet-B4 (380px)` raised IDRiD external QWK from `0.470 → 0.7212` (+53%) and cut ensemble OOD ECE from `25.7% → 8.50%`.
 
 ## Limitations
@@ -122,7 +122,7 @@ python evaluate_model.py --data test_images --csv labels.csv --out eval_results
 | `train_advanced_retina_models.py` | Advanced training pipeline (ConvNeXt, EfficientNet-B4, Swin-T, Ordinal CORAL, multi-cohort) |
 | `tests/` | Comprehensive PyTest suite (52 automated unit, API & frontend contract tests) |
 | `test_bilateral_screening.py` | End-to-end 5-scenario bilateral clinical + PDF verification suite |
-| `retina_insight_paper_retraining.ipynb` | Research retraining notebook (15 epochs, 3-way split, scale augmentation, calibration, IDRiD discovery) |
+| `notebooks/retina_insight_paper_retraining.ipynb` | Research retraining notebook (15 epochs, 3-way split, scale augmentation, calibration, IDRiD discovery) |
 | `best_retina_model.pth` | Trained EfficientNet-B0 weights (benchmark baseline) |
 | `temperature.txt` | Fitted calibration temperature ($T=1.3782$) |
 | `sample_images/` | 25 demo images from APTOS (22 were in the training split, 3 in validation; for demonstration only, not evidence of performance) |
